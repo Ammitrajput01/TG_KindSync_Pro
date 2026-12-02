@@ -8063,7 +8063,10 @@ class DeviTelegramBot:
         clean_chat_id = str(chat_id).replace("-100", "").replace("-", "").lstrip("@")
 
         # Strict Security Barrier: Non-admins cannot execute sensitive admin commands
-        if not self.is_admin(admin_id, message=message, chat_id=chat_id) and cmd not in STUDENT_ALLOWED_COMMANDS:
+        is_chat_adm = self.is_admin(admin_id)
+        if not is_chat_adm and (int(admin_id) == 1087968824 or (message and message.get("sender_chat"))):
+            is_chat_adm = await self.is_admin_for_chat(session, chat_id, admin_id, message=message)
+        if not is_chat_adm and cmd not in STUDENT_ALLOWED_COMMANDS:
             logger.warning(f"Unauthorized command '{cmd}' blocked for non-admin {admin_id} in {chat_id}")
             return
 
@@ -8782,8 +8785,6 @@ class DeviTelegramBot:
 
         elif cmd in ("/calchelp", "/clinicalhelp", "/scorehelp"):
             card_text, kb = self._build_interactive_help_card("calc", is_admin=self.is_admin(admin_id))
-            await self._send_message(session, chat_id, card_text, reply_markup=kb, parse_mode="HTML", message_thread_id=thread_id)
-
         elif cmd in ("/osinthelp", "/radarhelp", "/forensichelp"):
             card_text, kb = self._build_interactive_help_card("osint", is_admin=self.is_admin(admin_id))
             await self._send_message(session, chat_id, card_text, reply_markup=kb, parse_mode="HTML", message_thread_id=thread_id)
@@ -13301,7 +13302,7 @@ class DeviTelegramBot:
             )
 
         elif cmd in ("/closetopic", "/archivetopic", "/locktopic", "/opentopic", "/reopentopic", "/unlocktopic"):
-            if not self.is_admin(admin_id, message=message, chat_id=chat_id):
+            if not await self.is_admin_for_chat(session, chat_id, admin_id, message=message):
                 await self._send_message(session, chat_id, "⛔ Restricted to Master Admins.", message_thread_id=thread_id)
                 return
             is_close = cmd in ("/closetopic", "/archivetopic", "/locktopic")
