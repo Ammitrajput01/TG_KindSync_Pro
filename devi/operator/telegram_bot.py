@@ -8063,7 +8063,7 @@ class DeviTelegramBot:
         clean_chat_id = str(chat_id).replace("-100", "").replace("-", "").lstrip("@")
 
         # Strict Security Barrier: Non-admins cannot execute sensitive admin commands
-        if not self.is_admin(admin_id) and cmd not in STUDENT_ALLOWED_COMMANDS:
+        if not self.is_admin(admin_id, message=message, chat_id=chat_id) and cmd not in STUDENT_ALLOWED_COMMANDS:
             logger.warning(f"Unauthorized command '{cmd}' blocked for non-admin {admin_id} in {chat_id}")
             return
 
@@ -13301,7 +13301,7 @@ class DeviTelegramBot:
             )
 
         elif cmd in ("/closetopic", "/archivetopic", "/locktopic", "/opentopic", "/reopentopic", "/unlocktopic"):
-            if not self.is_admin(admin_id):
+            if not self.is_admin(admin_id, message=message, chat_id=chat_id):
                 await self._send_message(session, chat_id, "⛔ Restricted to Master Admins.", message_thread_id=thread_id)
                 return
             is_close = cmd in ("/closetopic", "/archivetopic", "/locktopic")
@@ -13312,21 +13312,39 @@ class DeviTelegramBot:
                 await self._send_message(session, chat_id, f"🔒 <b>AUTO_CLOSE_TOPICS</b> set to <code>{val}</code>!", message_thread_id=thread_id)
                 return
             if len(parts) >= 2 and parts[1].lower() == "all":
+                bulk_target_chat = chat_id
+                if len(parts) >= 3 and parts[2].lstrip("-").isdigit():
+                    bulk_target_chat = int(parts[2])
+                elif int(chat_id) > 0:
+                    await self._send_message(
+                        session, chat_id,
+                        "⚠️ <b>DM me group ID batana zaroori hai!</b>\n\n"
+                        "Ya toh direct us group me jaakar <code>/closetopic all</code> bhejein, ya DM me group ID ke saath bhejein:\n"
+                        "• <b>Study Help 2.0:</b> <code>/closetopic all -1004467980132</code>\n"
+                        "• <b>BE Mine:</b> <code>/closetopic all -1004300858087</code>",
+                        message_thread_id=thread_id
+                    )
+                    return
                 status_mid = await self._send_message(
                     session, chat_id,
-                    f"⏳ <b>{'Closing' if is_close else 'Reopening'} all forum topics in this group...</b>",
+                    f"⏳ <b>{'Closing' if is_close else 'Reopening'} all forum topics in</b> <code>{bulk_target_chat}</code>...",
                     message_thread_id=thread_id
                 )
                 from devi.operator.deep_cloner import set_forum_topic_closed
                 from devi.operator.session_vault import get_vault_client_for_target
                 from telethon.tl.functions.messages import GetForumTopicsRequest
-                u_cli, _ = await get_vault_client_for_target(admin_id)
+                vault_uid = 1553619403 if int(admin_id) == 1087968824 else int(admin_id)
+                u_cli, _ = await get_vault_client_for_target(vault_uid)
                 if not u_cli:
-                    await self._send_message(session, chat_id, "⚠️ No linked user session found to list all topics. Use `/connect` or run from CLI.", message_thread_id=thread_id)
+                    err_msg = "⚠️ No linked user session found to list all topics. Use <code>/connect</code> or run from CLI."
+                    if status_mid:
+                        await self._edit_message(session, chat_id, status_mid, err_msg)
+                    else:
+                        await self._send_message(session, chat_id, err_msg, message_thread_id=thread_id)
                     return
-                ok_cnt, fail_cnt = 0, 0
+                ok_cnt, fail_cnt, err_note = 0, 0, ""
                 try:
-                    peer = await u_cli.get_input_entity(int(chat_id))
+                    peer = await u_cli.get_input_entity(int(bulk_target_chat))
                     seen_tids = set()
                     off_date, off_id, off_topic = 0, 0, 0
                     while True:
@@ -13343,7 +13361,7 @@ class DeviTelegramBot:
                             seen_tids.add(tid_i)
                             if bool(getattr(t_obj, "closed", False)) == is_close:
                                 continue
-                            if await set_forum_topic_closed(self.token, u_cli, chat_id, tid_i, closed=is_close):
+                            if await set_forum_topic_closed(self.token, u_cli, int(bulk_target_chat), tid_i, closed=is_close):
                                 ok_cnt += 1
                             else:
                                 fail_cnt += 1
@@ -13353,13 +13371,16 @@ class DeviTelegramBot:
                         last_t = topics[-1]
                         off_topic = int(getattr(last_t, "id", 0) or 0)
                         off_id = int(getattr(last_t, "top_message", 0) or 0)
+                except Exception as bulk_err:
+                    err_note = f"\n⚠️ <b>Note:</b> <code>{html.escape(str(bulk_err)[:150])}</code>"
                 finally:
                     with suppress(Exception):
                         await u_cli.disconnect()
                 done_txt = (
                     f"{'🔒' if is_close else '🔓'} <b>Bulk Topic Update Complete!</b>\n"
+                    f"• Group: <code>{bulk_target_chat}</code>\n"
                     f"• Updated: <b>{ok_cnt}</b> topics\n"
-                    f"• Failed/Skipped: <b>{fail_cnt}</b>"
+                    f"• Failed/Skipped: <b>{fail_cnt}</b>{err_note}"
                 )
                 if status_mid:
                     await self._edit_message(session, chat_id, status_mid, done_txt)
