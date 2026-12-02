@@ -30,11 +30,21 @@ from typing import Dict, Any, Optional, List, Tuple
 
 os.environ.setdefault("YTDLP_NO_PLUGINS", "1")
 
-try:
-    import imageio_ffmpeg
-    DEFAULT_FFMPEG_EXE = imageio_ffmpeg.get_ffmpeg_exe()
-except Exception:
-    DEFAULT_FFMPEG_EXE = shutil.which("ffmpeg")
+_CACHED_FFMPEG_EXE: Optional[str] = None
+
+
+def _get_ffmpeg_exe() -> Optional[str]:
+    global _CACHED_FFMPEG_EXE
+    if _CACHED_FFMPEG_EXE is None:
+        try:
+            import imageio_ffmpeg
+            _CACHED_FFMPEG_EXE = imageio_ffmpeg.get_ffmpeg_exe()
+        except Exception:
+            _CACHED_FFMPEG_EXE = shutil.which("ffmpeg") or ""
+    return _CACHED_FFMPEG_EXE or None
+
+
+DEFAULT_FFMPEG_EXE: Optional[str] = None
 
 try:
     import yt_dlp
@@ -150,8 +160,9 @@ DOWNLOADS_DIR.mkdir(parents=True, exist_ok=True)
 
 def get_ffmpeg_binary() -> Optional[str]:
     """Resolves active FFmpeg binary path across Windows/Linux."""
-    if DEFAULT_FFMPEG_EXE and os.path.isfile(DEFAULT_FFMPEG_EXE):
-        return DEFAULT_FFMPEG_EXE
+    exe = _get_ffmpeg_exe()
+    if exe and os.path.isfile(exe):
+        return exe
     sys_ffmpeg = shutil.which("ffmpeg")
     if sys_ffmpeg:
         return sys_ffmpeg

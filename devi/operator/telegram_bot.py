@@ -13311,6 +13311,61 @@ class DeviTelegramBot:
                 os.environ["AUTO_CLOSE_TOPICS"] = val
                 await self._send_message(session, chat_id, f"🔒 <b>AUTO_CLOSE_TOPICS</b> set to <code>{val}</code>!", message_thread_id=thread_id)
                 return
+            if len(parts) >= 2 and parts[1].lower() == "all":
+                status_mid = await self._send_message(
+                    session, chat_id,
+                    f"⏳ <b>{'Closing' if is_close else 'Reopening'} all forum topics in this group...</b>",
+                    message_thread_id=thread_id
+                )
+                from devi.operator.deep_cloner import set_forum_topic_closed
+                from devi.operator.session_vault import get_vault_client_for_target
+                from telethon.tl.functions.messages import GetForumTopicsRequest
+                u_cli, _ = await get_vault_client_for_target(admin_id)
+                if not u_cli:
+                    await self._send_message(session, chat_id, "⚠️ No linked user session found to list all topics. Use `/connect` or run from CLI.", message_thread_id=thread_id)
+                    return
+                ok_cnt, fail_cnt = 0, 0
+                try:
+                    peer = await u_cli.get_input_entity(int(chat_id))
+                    seen_tids = set()
+                    off_date, off_id, off_topic = 0, 0, 0
+                    while True:
+                        res_top = await u_cli(GetForumTopicsRequest(
+                            peer=peer, offset_date=off_date, offset_id=off_id, offset_topic=off_topic, limit=100
+                        ))
+                        topics = getattr(res_top, "topics", []) or []
+                        if not topics:
+                            break
+                        for t_obj in topics:
+                            tid_i = int(getattr(t_obj, "id", 0) or 0)
+                            if tid_i <= 1 or tid_i in seen_tids:
+                                continue
+                            seen_tids.add(tid_i)
+                            if bool(getattr(t_obj, "closed", False)) == is_close:
+                                continue
+                            if await set_forum_topic_closed(self.token, u_cli, chat_id, tid_i, closed=is_close):
+                                ok_cnt += 1
+                            else:
+                                fail_cnt += 1
+                            await asyncio.sleep(0.35)
+                        if len(topics) < 100:
+                            break
+                        last_t = topics[-1]
+                        off_topic = int(getattr(last_t, "id", 0) or 0)
+                        off_id = int(getattr(last_t, "top_message", 0) or 0)
+                finally:
+                    with suppress(Exception):
+                        await u_cli.disconnect()
+                done_txt = (
+                    f"{'🔒' if is_close else '🔓'} <b>Bulk Topic Update Complete!</b>\n"
+                    f"• Updated: <b>{ok_cnt}</b> topics\n"
+                    f"• Failed/Skipped: <b>{fail_cnt}</b>"
+                )
+                if status_mid:
+                    await self._edit_message(session, chat_id, status_mid, done_txt)
+                else:
+                    await self._send_message(session, chat_id, done_txt, message_thread_id=thread_id)
+                return
             target_tid = thread_id
             if len(parts) >= 2 and parts[1].lstrip("-").isdigit():
                 target_tid = int(parts[1])

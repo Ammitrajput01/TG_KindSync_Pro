@@ -603,7 +603,7 @@
                             </div>
 
                             <!-- 3 Macro Payload HUD Cards -->
-                            <div class="batch-hud-grid" style="grid-template-columns: repeat(3, 1fr);">
+                            <div class="batch-hud-grid">
                                 <div class="batch-hud-item">
                                     <div class="batch-hud-label"><span>💾</span> Total Discovered Volume</div>
                                     <div class="batch-hud-val tabular" id="ledger-total-gb" style="color: #38BDF8;">0.0 GB</div>
@@ -905,7 +905,7 @@
                             <span class="pill pill-success tabular">ACTIVE ROUTE</span>
                         </div>
 
-                        <div style="display: grid; grid-template-columns: 1fr auto 1.5fr; gap: var(--space-4); align-items: center;" id="route-topology-grid">
+                        <div id="route-topology-grid">
                             <!-- Source Card -->
                             <div style="background: rgba(15, 23, 42, 0.6); border: 1px solid rgba(56, 189, 248, 0.3); border-radius: var(--radius-md); padding: var(--space-3);">
                                 <div style="font-size: 11px; font-weight: 700; color: #38BDF8; text-transform: uppercase; margin-bottom: 4px;">📡 SOURCE CHANNEL & TOPIC</div>
@@ -1105,7 +1105,7 @@
                 <section class="tab-view" id="view-operations">
                     <div style="display: flex; flex-direction: column; gap: var(--space-6);">
                         <!-- MTProto Turbo Pipeline Health Matrix -->
-                        <div class="permanent-metrics-grid" style="grid-template-columns: repeat(4, 1fr);">
+                        <div class="permanent-metrics-grid">
                             <div class="perm-card" style="border-color: rgba(56, 189, 248, 0.3);">
                                 <div class="perm-card-head"><span class="perm-card-icon">🚀</span><span class="perm-card-title">PARALLEL STREAMS</span></div>
                                 <div class="perm-card-main tabular" style="color: #38BDF8;">8x Turbo</div>
@@ -2217,7 +2217,7 @@
     </div>
 
     <!-- TOPIC LECTURE ITEMS & PAYLOAD DETAIL INSPECTOR MODAL -->
-    <div class="modal-overlay" id="modal-topic-details" style="display: none; align-items: center; justify-content: center; z-index: 1060;" onclick="if(event.target===this) closeTopicDetailsModal()">
+    <div class="modal-backdrop" id="modal-topic-details" onclick="if(event.target===this) closeTopicDetailsModal()">
         <div class="modal-dialog topic-modal-dialog" style="max-width: 980px; width: 95%; max-height: 90vh; overflow-y: auto; background: #070B14; border: 1px solid rgba(56, 189, 248, 0.3); box-shadow: 0 25px 70px rgba(0, 0, 0, 0.85), 0 0 45px rgba(56, 189, 248, 0.15); border-radius: var(--radius-lg);">
             <div class="modal-header" style="border-bottom: 1px solid rgba(255, 255, 255, 0.08); padding: 18px 24px; display: flex; justify-content: space-between; align-items: center; position: sticky; top: 0; background: #070B14; z-index: 10;">
                 <div style="display: flex; align-items: center; gap: 12px;">
@@ -2319,7 +2319,7 @@
     </div>
 
     <!-- 360° LIVE PIPELINE DIAGNOSTIC ANALYZER MODAL -->
-    <div class="modal-overlay" id="modal-diagnostic-analyzer" style="display: none; align-items: center; justify-content: center; z-index: 1050;" onclick="if(event.target===this) closeDiagnosticModal()">
+    <div class="modal-backdrop" id="modal-diagnostic-analyzer" onclick="if(event.target===this) closeDiagnosticModal()">
         <div class="modal-dialog diag-modal-dialog" style="max-width: 920px; width: 95%; max-height: 90vh; overflow-y: auto; background: #070B14; border: 1px solid rgba(56, 189, 248, 0.25); box-shadow: 0 25px 60px rgba(0, 0, 0, 0.8), 0 0 40px rgba(56, 189, 248, 0.1);">
             <div class="modal-header" style="border-bottom: 1px solid rgba(255, 255, 255, 0.08); padding: 18px 24px; display: flex; justify-content: space-between; align-items: center;">
                 <div style="display: flex; align-items: center; gap: 12px;">
@@ -2367,7 +2367,7 @@
                 </div>
 
                 <!-- 4-Grid Balance Sheet -->
-                <div class="diag-grid-4" style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px;">
+                <div class="diag-grid-4">
                     <div class="diag-card" style="background: rgba(15, 23, 42, 0.6); border: 1px solid rgba(255, 255, 255, 0.06); border-radius: 8px; padding: 12px 14px;">
                         <div style="font-size: 11px; color: #94A3B8; text-transform: uppercase; font-weight: 600;">Total Channel Files</div>
                         <div style="font-size: 20px; font-weight: 800; color: #F8FAFC; margin-top: 4px; font-variant-numeric: tabular-nums;" id="diag-total-files">0</div>
@@ -2466,7 +2466,7 @@
                         <span>Core Sub-Processes & Subsystems</span>
                         <span style="font-size: 10px; color: #64748B;" id="diag-scan-timestamp">Last check: --</span>
                     </div>
-                    <div id="diag-processes-container" class="diag-processes-grid" style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px;">
+                    <div id="diag-processes-container" class="diag-processes-grid">
                         <!-- Process Cards populated by JS -->
                     </div>
                 </div>
@@ -2585,7 +2585,7 @@
     </div>
 
     <!-- DOCTOR AMIT SINGH VERIFIED CONTACT & PROFILE MODAL -->
-    <div class="modal-overlay" id="modal-doctor-contact" style="display: none; align-items: center; justify-content: center; z-index: 1060;" onclick="if(event.target===this) closeDoctorContactModal()">
+    <div class="modal-backdrop" id="modal-doctor-contact" onclick="if(event.target===this) closeDoctorContactModal()">
         <div class="modal-dialog" style="max-width: 580px; width: 95%; background: #0A0E17; border: 1px solid rgba(16, 185, 129, 0.3); box-shadow: 0 25px 60px rgba(0, 0, 0, 0.8), 0 0 35px rgba(16, 185, 129, 0.15); border-radius: 14px; overflow: hidden;">
             <div class="modal-header" style="border-bottom: 1px solid rgba(255, 255, 255, 0.08); padding: 18px 24px; display: flex; justify-content: space-between; align-items: center; background: linear-gradient(135deg, rgba(16, 185, 129, 0.12), rgba(56, 189, 248, 0.05));">
                 <div style="display: flex; align-items: center; gap: 12px;">

@@ -2,6 +2,51 @@
 
 This log permanently documents root causes, architectural patterns, historical bugs, and applied fixes across all systems.
 
+## 📅 Log Entry: Wednesday, 2 December 2026 | 11:57 PM IST
+
+### 110. Step 6: Sentinel Telemetry/Port Fix, `>2GB` Count Fix, Lazy FFmpeg & Systemd Hardening
+* **Applied Fixes**:
+  1. `sentinel_observer.py`:
+     - Wired `/goodmorning` (`/gm`) and `/goodnight` (`/gn`) commands to `collect_briefing_telemetry()` via `asyncio.to_thread` so on-demand briefings match scheduled IST metrics.
+     - Added `--no-web`, `SENTINEL_DISABLE_WEB=1`, and port `8080` bind check so `tg-sentinel` never collides with dedicated `tg-dashboard.service`.
+  2. `devi/operator/deep_cloner.py`: Removed erroneous `cloned_count += 1` when a `>2GB` protected file is skipped to DLQ.
+  3. `devi/operator/media_downloader.py`: Lazy-resolved `imageio_ffmpeg.get_ffmpeg_exe()` inside `get_ffmpeg_binary()` instead of at module import time.
+  4. `deploy/deploy.sh`: Hardened all 4 systemd units (`tg-forwarder`, `tg-kinddoc-bot`, `tg-dashboard`, `tg-sentinel`) with per-service `MemoryHigh`/`MemoryMax`, `Restart=on-failure`, `StartLimitBurst=5`, `TimeoutStopSec=30`, `-O` Python flag, and `--no-web` on `tg-sentinel`.
+
+## 📅 Log Entry: Wednesday, 2 December 2026 | 11:51 PM IST
+
+### 109. Step 5: Shared SQLite WAL Factory, Hot-Path Indexes & Startup Hygiene
+* **Applied Fixes**:
+  1. `devi/memory/sqlite_factory.py`: Created shared `connect_sqlite()` (`WAL`, `synchronous=NORMAL`, `temp_store=MEMORY`, `mmap_size=256MB`, `cache_size=-64MB`, `busy_timeout=60s`) and `ensure_performance_indexes()` for 6 missing hot-path indexes (`idx_forwarded_completed_at`, `idx_forwarded_target`, `idx_topic_items_chat_id`, `idx_clone_jobs_status`, `idx_dossier_username_nocase`, `idx_member_history_chat_join`).
+  2. `tg_kindsync_pro.py` & `web_dashboard.py`: Wired `get_db_conn()` to `connect_sqlite()`, added new `forwarded` indexes to `StateManager.start()`, and bootstrapped `ensure_performance_indexes()` in `DashboardServer.__init__`.
+  3. `devi/operator/osint_resolver.py` & `devi/operator/group_scanner.py`: Guarded per-call DDL and O(N) `DELETE` dedup with one-time per-process initialization flags (`_OSINT_SCHEMA_INITIALIZED`, `_TABLES_INITIALIZED`).
+  4. `devi/operator/deep_cloner.py`: Removed import-time `init_clone_jobs_table()` mutation (`UPDATE telegram_clone_jobs SET status = 'interrupted'`) so importing `deep_cloner` in sibling services never interrupts active clone jobs.
+
+## 📅 Log Entry: Wednesday, 2 December 2026 | 11:49 PM IST
+
+### 108. Step 4: Web Dashboard Responsive CSS, Topic Card Alignment & PWA Icons
+* **Applied Fixes**:
+  1. `web/static/css/dashboard.css` & `web/templates/index.html`:
+     - Added `@media (max-width: 1024px)` and `@media (max-width: 640px)` responsive rules for `.topic-kpi-grid`, `.topic-timeline-ribbon`, `.topic-cards-grid`, `.batch-hud-grid`, `.permanent-metrics-grid`, `.diag-grid-4`, `.diag-processes-grid`, and `#route-topology-grid`, removing conflicting inline `grid-template-columns` overrides from `index.html`.
+  2. `web/static/js/dashboard.js`:
+     - Aligned `renderTopicCards()` DOM classes with `dashboard.css` (`.topic-card-title-group`, `.topic-icon-badge`, `.topic-bar-wrap`, `.topic-bar-track`, `.topic-bar-fill`, `.topic-card-metrics`, `.metric-col-label`, `.metric-col-val`, `.btn-inspect-topic`).
+  3. `web/static/img/`:
+     - Generated `icon-192.png` and `icon-512.png` referenced by `web/static/manifest.json`.
+
+## 📅 Log Entry: Wednesday, 2 December 2026 | 11:44 PM IST
+
+### 107. Step 3: Web Dashboard Stale `HTML_TEMPLATE` Removal, Auth Hardening, UI Modal/Table Fixes & `/closetopic all`
+* **Applied Fixes**:
+  1. `web_dashboard.py`:
+     - Removed 8,205 lines (~438 KB) of stale `HTML_TEMPLATE` fallback; added mtime-cached `_get_index_html()` serving `web/templates/index.html`.
+     - Added `ALLOW_LOCAL_AUTO_UNLOCK=0` guard (default off) on both aiohttp & raw `local_unlock`, expanded `admin_only_prefixes`, allowed `super_admin` alongside `admin`, and enforced 24h `auth_date` expiry on Telegram WebApp auth.
+  2. `web/templates/index.html` & `web/static/js/dashboard.js`:
+     - Fixed 3 off-screen `.modal-overlay` modals (`#modal-topic-details`, `#modal-diagnostic-analyzer`, `#modal-doctor-contact`) to `.modal-backdrop` + `.classList.add/remove('open')`, and fixed `#modal-route-matrix` `.open` class.
+     - Fixed `togglePauseEngine()` null-ref crash on missing `#pause-btn-text` (now updates `#btn-quick-pause` & `#dropdown-pause-label`).
+     - Fixed Telegram Accounts table (`session_name`, `user.phone`, `is_active`, `data.ok || data.success`) and DLQ table keys (`time`, `chat`, `error`).
+  3. `devi/operator/telegram_bot.py`:
+     - Added bulk `/closetopic all` & `/opentopic all` support using paginated `GetForumTopicsRequest` + `set_forum_topic_closed` (Bot API + linked user-session fallback).
+
 ## 📅 Log Entry: Wednesday, 2 December 2026 | 11:36 PM IST
 
 ### 106. Step 1: Fixed BE Mine Missing Files (`MemoryStreamer` Transient Retry + `TopicCompletionTracker` Partial-Topic Guard)

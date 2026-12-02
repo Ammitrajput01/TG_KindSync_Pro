@@ -3769,3 +3769,73 @@
                 display: none !important;
             }
         }
+
+        /* Responsive Topic HUD, Diagnostic & Form Grids */
+        .progress-labels {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            font-size: 11px;
+        }
+        .progress-labels .pct-val {
+            font-family: var(--font-mono);
+            font-weight: 700;
+            color: #38BDF8;
+        }
+        .batch-hud-grid {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 12px;
+        }
+        .permanent-metrics-grid {
+            display: grid;
+            grid-template-columns: repeat(4, 1fr);
+            gap: 12px;
+        }
+        .diag-grid-4 {
+            display: grid;
+            grid-template-columns: repeat(4, 1fr);
+            gap: 12px;
+        }
+        .diag-processes-grid {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 10px;
+        }
+        #route-topology-grid {
+            display: grid;
+            grid-template-columns: 1fr auto 1.5fr;
+            gap: var(--space-4);
+            align-items: center;
+        }
+        @media (max-width: 1024px) {
+            .topic-kpi-grid {
+                grid-template-columns: repeat(3, 1fr);
+            }
+            .topic-timeline-ribbon {
+                grid-template-columns: 1fr;
+                gap: 10px;
+            }
+            .permanent-metrics-grid,
+            .diag-grid-4 {
+                grid-template-columns: repeat(2, 1fr);
+            }
+            .diag-processes-grid {
+                grid-template-columns: repeat(2, 1fr);
+            }
+        }
+        @media (max-width: 640px) {
+            .topic-kpi-grid {
+                grid-template-columns: repeat(2, 1fr);
+            }
+            .topic-cards-grid {
+                grid-template-columns: 1fr;
+            }
+            .batch-hud-grid,
+            .permanent-metrics-grid,
+            .diag-grid-4,
+            .diag-processes-grid,
+            #route-topology-grid {
+                grid-template-columns: 1fr;
+            }
+        }

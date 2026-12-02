@@ -28,40 +28,44 @@ BASE_PROJECT_DIR = Path(__file__).resolve().parent.parent.parent
 DB_PATH = BASE_PROJECT_DIR / "history_core.sqlite"
 
 
+_OSINT_SCHEMA_INITIALIZED = False
+
+
 def get_db_conn() -> sqlite3.Connection:
-    conn = sqlite3.connect(DB_PATH, timeout=30.0)
-    conn.execute("PRAGMA journal_mode = WAL")
-    conn.execute("PRAGMA busy_timeout = 30000")
-    # Initialize sangmata cache table if not present
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS sangmata_osint_cache (
-            user_id INTEGER PRIMARY KEY,
-            username TEXT,
-            full_name TEXT,
-            raw_response TEXT,
-            names_json TEXT,
-            usernames_json TEXT,
-            total_shifts INTEGER DEFAULT 0,
-            cached_at REAL,
-            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        );
-    """)
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_sangmata_uname ON sangmata_osint_cache(username);")
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS biometric_name_vault (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            user_id INTEGER NOT NULL,
-            first_name TEXT,
-            last_name TEXT,
-            username TEXT,
-            detected_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            source_chat_id INTEGER,
-            change_type TEXT DEFAULT 'shift'
-        );
-    """)
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_bnv_user_id ON biometric_name_vault(user_id);")
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_bnv_username ON biometric_name_vault(username);")
-    conn.commit()
+    global _OSINT_SCHEMA_INITIALIZED
+    from devi.memory.sqlite_factory import connect_sqlite
+    conn = connect_sqlite(DB_PATH, timeout=30.0)
+    if not _OSINT_SCHEMA_INITIALIZED:
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS sangmata_osint_cache (
+                user_id INTEGER PRIMARY KEY,
+                username TEXT,
+                full_name TEXT,
+                raw_response TEXT,
+                names_json TEXT,
+                usernames_json TEXT,
+                total_shifts INTEGER DEFAULT 0,
+                cached_at REAL,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            );
+        """)
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_sangmata_uname ON sangmata_osint_cache(username);")
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS biometric_name_vault (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                first_name TEXT,
+                last_name TEXT,
+                username TEXT,
+                detected_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                source_chat_id INTEGER,
+                change_type TEXT DEFAULT 'shift'
+            );
+        """)
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_bnv_user_id ON biometric_name_vault(user_id);")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_bnv_username ON biometric_name_vault(username);")
+        conn.commit()
+        _OSINT_SCHEMA_INITIALIZED = True
     return conn
 
 

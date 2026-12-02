@@ -176,20 +176,24 @@ class TelegramReporter:
             await event.reply(help_card, parse_mode="md")
 
         elif cmd in ("/goodmorning", "/gm"):
+            from devi.sentinel.telemetry_bridge import collect_briefing_telemetry
             db_stats = read_db_metrics()
+            telem = await asyncio.to_thread(collect_briefing_telemetry)
             study_res = await RESEARCHER.research_topic("Clinical Pharmacology, High-Yield Medicine & MTProto Speed")
             s_topic = study_res.get("topic") or "Universal MTProto 512KB Parallel Acceleration & Multi-Model Intelligence"
             s_summary = study_res.get("summary") or "• 512KB MTProto parallel pipes active.\n• 12 Universal Free AI Providers verified and resilient."
-            gm_card = ADVISOR.build_good_morning_digest(STATE, db_stats, s_topic, s_summary)
+            gm_card = ADVISOR.build_good_morning_digest(STATE, db_stats, s_topic, s_summary, telemetry=telem)
             await event.reply(gm_card, parse_mode="md")
             await self.send_database_backup(event)
 
         elif cmd in ("/goodnight", "/gn"):
+            from devi.sentinel.telemetry_bridge import collect_briefing_telemetry
             db_stats = read_db_metrics()
+            telem = await asyncio.to_thread(collect_briefing_telemetry)
             study_res = await RESEARCHER.research_topic("Overnight Clinical Intelligence & SaMD Resiliency")
             s_topic = study_res.get("topic") or "Autonomous Clinical AI Evolution & SaMD Compliance"
             s_summary = study_res.get("summary") or "• Overnight guardian monitors streaming stability.\n• Database snapshot safely indexed in cloud."
-            gn_card = ADVISOR.build_good_night_digest(STATE, db_stats, s_topic, s_summary)
+            gn_card = ADVISOR.build_good_night_digest(STATE, db_stats, s_topic, s_summary, telemetry=telem)
             await event.reply(gn_card, parse_mode="md")
             await self.send_database_backup(event)
 
@@ -1069,15 +1073,27 @@ async def main():
     except Exception as e:
         STATE.add_event(f"[yellow]Telegram Reporter init warning: {e}[/]")
 
-    # Start Local Web Dashboard on Port 8080 (Accessible via Mobile Wi-Fi)
+    # Start Local Web Dashboard on Port 8080 (unless --no-web or tg-dashboard already owns :8080)
     STATE.lan_ip = get_local_lan_ip()
-    dashboard = DashboardServer(STATE, reporter, port=8080)
-    try:
-        await dashboard.start()
-        STATE.web_port = dashboard.port
-        STATE.add_event(f"[bold cyan]🌐 Web Dashboard live at: http://{STATE.lan_ip}:{STATE.web_port}[/]")
-    except Exception as e:
-        STATE.add_event(f"[yellow]Web Dashboard startup note: {e}[/]")
+    disable_web = ("--no-web" in sys.argv) or (os.getenv("SENTINEL_DISABLE_WEB", "0").strip().lower() in ("1", "true", "yes"))
+    port_in_use = False
+    if not disable_web:
+        import socket as _sock
+        with suppress(Exception):
+            with _sock.socket(_sock.AF_INET, _sock.SOCK_STREAM) as _s:
+                _s.settimeout(0.5)
+                port_in_use = (_s.connect_ex(("127.0.0.1", 8080)) == 0)
+    if disable_web or port_in_use:
+        STATE.web_port = 8080
+        STATE.add_event("[dim cyan]🌐 Dedicated Web Dashboard detected/configured on :8080 (Sentinel web disabled).[/]")
+    else:
+        dashboard = DashboardServer(STATE, reporter, port=8080)
+        try:
+            await dashboard.start()
+            STATE.web_port = dashboard.port
+            STATE.add_event(f"[bold cyan]🌐 Web Dashboard live at: http://{STATE.lan_ip}:{STATE.web_port}[/]")
+        except Exception as e:
+            STATE.add_event(f"[yellow]Web Dashboard startup note: {e}[/]")
 
     TWELVE_HOURS_SEC = 12 * 3600  # 12-Hour Briefing & Self-Evolution Cycle
     is_interactive = sys.stdout.isatty() and "--daemon" not in sys.argv

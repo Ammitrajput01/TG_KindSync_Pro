@@ -56,18 +56,22 @@ sudo bash -c "cat <<EOF > /etc/systemd/system/tg-forwarder.service
 [Unit]
 Description=TG KindSync Pro Forwarder Engine
 After=network.target
+StartLimitIntervalSec=120
+StartLimitBurst=5
 
 [Service]
 Type=simple
 User=${CURRENT_USER}
 WorkingDirectory=${CURRENT_DIR}
 Environment=\"PYTHONPATH=${CURRENT_DIR}\" \"PYTHONUNBUFFERED=1\" \"AUTO_START_LIVE=1\"
-ExecStart=${CURRENT_DIR}/.venv/bin/python ${CURRENT_DIR}/main.py --live
-Restart=always
+ExecStart=${CURRENT_DIR}/.venv/bin/python -O ${CURRENT_DIR}/main.py --live
+Restart=on-failure
 RestartSec=5
+TimeoutStopSec=30
 LimitNOFILE=65535
 LimitNPROC=65535
-MemoryMax=4.8G
+MemoryHigh=2.0G
+MemoryMax=2.5G
 StandardOutput=append:${CURRENT_DIR}/logs/forwarder_service.log
 StandardError=append:${CURRENT_DIR}/logs/forwarder_service.log
 
@@ -79,18 +83,22 @@ sudo bash -c "cat <<EOF > /etc/systemd/system/tg-kinddoc-bot.service
 [Unit]
 Description=Kind Doctor Telegram Operator Bot (@KindDoc_bot)
 After=network.target
+StartLimitIntervalSec=120
+StartLimitBurst=5
 
 [Service]
 Type=simple
 User=${CURRENT_USER}
 WorkingDirectory=${CURRENT_DIR}
 Environment=\"PYTHONPATH=${CURRENT_DIR}\" \"PYTHONUNBUFFERED=1\"
-ExecStart=${CURRENT_DIR}/.venv/bin/python -m devi.operator.telegram_bot
-Restart=always
+ExecStart=${CURRENT_DIR}/.venv/bin/python -O -m devi.operator.telegram_bot
+Restart=on-failure
 RestartSec=5
+TimeoutStopSec=30
 LimitNOFILE=65535
 LimitNPROC=65535
-MemoryMax=4.8G
+MemoryHigh=1.0G
+MemoryMax=1.5G
 StandardOutput=append:${CURRENT_DIR}/logs/bot_service.log
 StandardError=append:${CURRENT_DIR}/logs/bot_service.log
 
@@ -102,18 +110,22 @@ sudo bash -c "cat <<EOF > /etc/systemd/system/tg-dashboard.service
 [Unit]
 Description=DEVI Web Dashboard (Port 8080)
 After=network.target
+StartLimitIntervalSec=120
+StartLimitBurst=5
 
 [Service]
 Type=simple
 User=${CURRENT_USER}
 WorkingDirectory=${CURRENT_DIR}
 Environment=\"PYTHONPATH=${CURRENT_DIR}\" \"PYTHONUNBUFFERED=1\"
-ExecStart=${CURRENT_DIR}/.venv/bin/python ${CURRENT_DIR}/web_dashboard.py
-Restart=always
+ExecStart=${CURRENT_DIR}/.venv/bin/python -O ${CURRENT_DIR}/web_dashboard.py
+Restart=on-failure
 RestartSec=5
+TimeoutStopSec=30
 LimitNOFILE=65535
 LimitNPROC=65535
-MemoryMax=4.8G
+MemoryHigh=800M
+MemoryMax=1.2G
 StandardOutput=append:${CURRENT_DIR}/logs/dashboard_service.log
 StandardError=append:${CURRENT_DIR}/logs/dashboard_service.log
 
@@ -121,8 +133,32 @@ StandardError=append:${CURRENT_DIR}/logs/dashboard_service.log
 WantedBy=multi-user.target
 EOF"
 
-# Create symlinks for tg-sentinel alias
-sudo ln -sf /etc/systemd/system/tg-kinddoc-bot.service /etc/systemd/system/tg-sentinel.service 2>/dev/null || true
+sudo bash -c "cat <<EOF > /etc/systemd/system/tg-sentinel.service
+[Unit]
+Description=DEVI Sentinel AI Observer & Daily Briefings
+After=network.target tg-dashboard.service
+StartLimitIntervalSec=120
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=${CURRENT_USER}
+WorkingDirectory=${CURRENT_DIR}
+Environment=\"PYTHONPATH=${CURRENT_DIR}\" \"PYTHONUNBUFFERED=1\" \"SENTINEL_DISABLE_WEB=1\"
+ExecStart=${CURRENT_DIR}/.venv/bin/python -O ${CURRENT_DIR}/sentinel_observer.py --daemon --no-web
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+LimitNOFILE=65535
+LimitNPROC=65535
+MemoryHigh=700M
+MemoryMax=1.0G
+StandardOutput=append:${CURRENT_DIR}/logs/sentinel_service.log
+StandardError=append:${CURRENT_DIR}/logs/sentinel_service.log
+
+[Install]
+WantedBy=multi-user.target
+EOF"
 sudo systemctl daemon-reload
 chmod +x deploy/update_oracle.sh
 echo "[+] Step 4/5: Systemd Services Installed Successfully (with --live Headless Autopilot)!"

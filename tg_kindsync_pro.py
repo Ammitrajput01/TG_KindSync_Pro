@@ -171,7 +171,8 @@ BIG_FILE_THRESHOLD = 10 * MB
 DB_FILE = "history_core.sqlite"
 
 def get_db_conn(timeout: float = 15.0):
-    return sqlite3.connect(DB_FILE, timeout=timeout)
+    from devi.memory.sqlite_factory import connect_sqlite
+    return connect_sqlite(DB_FILE, timeout=timeout)
 LOCK_FILE = "engine.lock"
 DB_BACKUP_DIR = Path("db_backups")
 
@@ -1462,6 +1463,8 @@ class StateManager:
                 PRIMARY KEY (source_chat, msg_id, target_chat, target_topic)
             );
             CREATE INDEX IF NOT EXISTS idx_forwarded_route ON forwarded(source_chat, target_chat, target_topic, msg_id);
+            CREATE INDEX IF NOT EXISTS idx_forwarded_completed_at ON forwarded(completed_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_forwarded_target ON forwarded(target_chat, target_topic, msg_id);
             CREATE TABLE IF NOT EXISTS source_watermarks (chat_id TEXT PRIMARY KEY, max_id INTEGER);
             CREATE TABLE IF NOT EXISTS topic_watermarks (
                 source_chat TEXT NOT NULL,

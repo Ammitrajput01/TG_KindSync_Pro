@@ -620,14 +620,14 @@
         function openDoctorContactModal() {
             const m = document.getElementById('modal-doctor-contact');
             if (m) {
-                m.style.display = 'flex';
+                m.classList.add('open');
                 playAudioFeedback('tab');
             }
         }
         function closeDoctorContactModal() {
             const m = document.getElementById('modal-doctor-contact');
             if (m) {
-                m.style.display = 'none';
+                m.classList.remove('open');
                 playAudioFeedback('click');
             }
         }
@@ -1092,7 +1092,7 @@
         function openDiagnosticModal() {
             const modal = document.getElementById('modal-diagnostic-analyzer');
             if (modal) {
-                modal.style.display = 'flex';
+                modal.classList.add('open');
                 playAudioFeedback('tab');
                 runDiagnosticScan();
             }
@@ -1101,7 +1101,7 @@
         function closeDiagnosticModal() {
             const modal = document.getElementById('modal-diagnostic-analyzer');
             if (modal) {
-                modal.style.display = 'none';
+                modal.classList.remove('open');
                 playAudioFeedback('click');
             }
         }
@@ -1267,13 +1267,19 @@
             try {
                 const res = await fetch('/api/pause', { method: 'POST', headers: getAuthHeaders() });
                 const data = await res.json();
+                const btnQuick = document.getElementById('btn-quick-pause');
+                const ddLabel = document.getElementById('dropdown-pause-label');
                 const btnText = document.getElementById('pause-btn-text');
                 if (data.paused) {
-                    btnText.textContent = "Resume Engine";
+                    if (btnText) btnText.textContent = "Resume Engine";
+                    if (btnQuick) btnQuick.textContent = "▶️ Resume";
+                    if (ddLabel) ddLabel.textContent = "Resume Engine (Space)";
                     showToast("Pipeline Paused", "warning");
                     playAudioFeedback('warning');
                 } else {
-                    btnText.textContent = "Pause Engine";
+                    if (btnText) btnText.textContent = "Pause Engine";
+                    if (btnQuick) btnQuick.textContent = "⏸️ Pause";
+                    if (ddLabel) ddLabel.textContent = "Pause Engine (Space)";
                     showToast("Pipeline Resumed", "success");
                     playAudioFeedback('success');
                 }
@@ -1302,14 +1308,18 @@
                     return;
                 }
                 data.accounts.forEach(acc => {
+                    const sName = acc.session_name || acc.name || 'session';
+                    const phone = (acc.user && acc.user.phone) ? acc.user.phone : (acc.phone || 'N/A');
+                    const isActive = (typeof acc.is_active === 'boolean') ? acc.is_active : Boolean(acc.active);
+                    const dcStr = acc.dc || (acc.is_primary ? 'Primary' : 'Worker');
                     const row = document.createElement('tr');
                     row.innerHTML = `
-                        <td><strong>${escapeHtml(acc.name)}</strong></td>
-                        <td class="tabular">${escapeHtml(acc.phone || 'N/A')}</td>
-                        <td>${escapeHtml(acc.dc || 'DC4')}</td>
-                        <td><span class="pill ${acc.active ? 'pill-success' : 'pill-neutral'}">${acc.active ? 'Active Worker' : 'Standby'}</span></td>
+                        <td><strong>${escapeHtml(sName)}</strong></td>
+                        <td class="tabular">${escapeHtml(phone)}</td>
+                        <td>${escapeHtml(dcStr)}</td>
+                        <td><span class="pill ${isActive ? 'pill-success' : 'pill-neutral'}">${isActive ? 'Active Worker' : 'Standby'}</span></td>
                         <td>
-                            ${!acc.active ? `<button class="btn btn-secondary btn-sm" onclick="setActiveSession('${acc.name}')">Set Active</button>` : `<span style="color: var(--text-muted);">Current</span>`}
+                            ${!isActive ? `<button class="btn btn-secondary btn-sm" onclick="setActiveSession('${escapeHtml(sName)}')">Set Active</button>` : `<span style="color: var(--text-muted);">Current</span>`}
                         </td>
                     `;
                     tbody.appendChild(row);
@@ -1325,7 +1335,7 @@
                     body: JSON.stringify({ session_name: name })
                 });
                 const data = await res.json();
-                if (data.ok) {
+                if (data.ok || data.success) {
                     showToast(`Active worker switched to ${name}`, "success");
                     loadTelegramSessions();
                 }
@@ -1758,9 +1768,9 @@
                 data.errors.forEach(err => {
                     const row = document.createElement('tr');
                     row.innerHTML = `
-                        <td class="tabular">${escapeHtml(err.timestamp || 'Just now')}</td>
-                        <td>${escapeHtml(err.channel || 'Telegram Channel')}</td>
-                        <td><span class="pill pill-danger">${escapeHtml(err.reason || 'FLOOD_WAIT')}</span></td>
+                        <td class="tabular">${escapeHtml(err.time || err.timestamp || 'Just now')}</td>
+                        <td>${escapeHtml(err.chat || err.channel || 'Telegram Channel')}</td>
+                        <td><span class="pill pill-danger">${escapeHtml(err.error || err.reason || 'FLOOD_WAIT')}</span></td>
                     `;
                     tbody.appendChild(row);
                 });
@@ -3051,8 +3061,8 @@
                 return `
                     <div class="topic-card-item">
                         <div class="topic-card-header">
-                            <div class="topic-title-row">
-                                <div class="topic-icon-box">${escapeHtml(t.topic_icon || '📑')}</div>
+                            <div class="topic-card-title-group">
+                                <div class="topic-icon-badge">${escapeHtml(t.topic_icon || '📑')}</div>
                                 <div style="min-width: 0; flex: 1;">
                                     <div class="topic-title-text" title="${escapeHtml(t.topic_title || 'Topic #' + t.topic_id)}">
                                         ${escapeHtml(t.topic_title || 'Topic #' + t.topic_id)}
@@ -3067,49 +3077,47 @@
                         </div>
 
                         <!-- Progress Bar & Delivery Metric -->
-                        <div class="topic-progress-wrap">
+                        <div class="topic-bar-wrap">
                             <div class="progress-labels">
                                 <span style="color: var(--text-tertiary);">Delivered: <strong style="color: #F1F5F9;">${t.completed_files}</strong> / ${t.total_files} files</span>
                                 <span class="pct-val">${pct}%</span>
                             </div>
-                            <div class="topic-progress-track">
-                                <div class="topic-progress-fill shimmer-bar" style="width: ${pct}%;"></div>
+                            <div class="topic-bar-track">
+                                <div class="topic-bar-fill shimmer-bar" style="width: ${pct}%; background: linear-gradient(90deg, #38BDF8, #6366F1);"></div>
                             </div>
                         </div>
 
                         <!-- 4-Column Delivery Metric Grid -->
-                        <div class="topic-metric-grid">
+                        <div class="topic-card-metrics">
                             <div class="metric-col">
-                                <span class="m-lbl">Total Files</span>
-                                <span class="m-val" style="color: #38BDF8;">${t.total_files}</span>
+                                <span class="metric-col-label">Total Files</span>
+                                <span class="metric-col-val" style="color: #38BDF8;">${t.total_files}</span>
                             </div>
                             <div class="metric-col">
-                                <span class="m-lbl">Left to Deliver</span>
-                                <span class="m-val" style="color: #FBBF24;">${t.remaining_files}</span>
+                                <span class="metric-col-label">Left to Deliver</span>
+                                <span class="metric-col-val" style="color: #FBBF24;">${t.remaining_files}</span>
                             </div>
                             <div class="metric-col">
-                                <span class="m-lbl">Total Size</span>
-                                <span class="m-val" style="color: #F472B6;">${totalDataStr}</span>
+                                <span class="metric-col-label">Total Size</span>
+                                <span class="metric-col-val" style="color: #F472B6;">${totalDataStr}</span>
                             </div>
                             <div class="metric-col">
-                                <span class="m-lbl">Data Left</span>
-                                <span class="m-val" style="color: #FB923C;">${remDataStr}</span>
+                                <span class="metric-col-label">Data Left</span>
+                                <span class="metric-col-val" style="color: #FB923C;">${remDataStr}</span>
                             </div>
                         </div>
 
-                        <!-- Media Inventory Pills -->
-                        <div class="topic-media-pills">
-                            <span class="media-mini-pill" title="Videos in topic">🎥 ${t.videos || 0}</span>
-                            <span class="media-mini-pill" title="Documents & PDFs in topic">📄 ${t.docs || 0}</span>
-                            <span class="media-mini-pill" title="Photos in topic">🖼️ ${t.photos || 0}</span>
-                            <span class="media-mini-pill" title="Audios in topic">🎵 ${t.audios || 0}</span>
-                        </div>
-
-                        <!-- Action Button to Inspect Lectures -->
+                        <!-- Action Button & Media Inventory Pills -->
                         <div class="topic-card-footer">
-                            <button class="topic-action-btn" onclick="openTopicDetailsModalById(${t.topic_id})">
+                            <div class="topic-media-pills">
+                                <span class="media-mini-pill" title="Videos in topic">🎥 ${t.videos || 0}</span>
+                                <span class="media-mini-pill" title="Documents & PDFs in topic">📄 ${t.docs || 0}</span>
+                                <span class="media-mini-pill" title="Photos in topic">🖼️ ${t.photos || 0}</span>
+                                <span class="media-mini-pill" title="Audios in topic">🎵 ${t.audios || 0}</span>
+                            </div>
+                            <button class="btn-inspect-topic" onclick="openTopicDetailsModalById(${t.topic_id})">
                                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
-                                <span>Inspect Lectures & Files (${t.total_files})</span>
+                                <span>Inspect (${t.total_files})</span>
                             </button>
                         </div>
                     </div>
@@ -3143,7 +3151,7 @@
             currentTopicItemSearch = '';
 
             const modal = document.getElementById('modal-topic-details');
-            if (modal) modal.style.display = 'flex';
+            if (modal) modal.classList.add('open');
 
             const modalTitle = document.getElementById('topic-modal-title');
             if (modalTitle) modalTitle.textContent = title || `Topic #${topicId}`;
@@ -3223,7 +3231,7 @@
 
         function closeTopicDetailsModal() {
             const modal = document.getElementById('modal-topic-details');
-            if (modal) modal.style.display = 'none';
+            if (modal) modal.classList.remove('open');
             cachedTopicItemsData = null;
             activeModalTopicId = null;
             playAudioFeedback('click');
@@ -3346,14 +3354,14 @@
 
         async function openRouteMatrixModal() {
             const modal = document.getElementById('modal-route-matrix');
-            if (modal) modal.style.display = 'flex';
+            if (modal) modal.classList.add('open');
             playAudioFeedback('click');
             await loadRouteMatrix();
         }
 
         function closeRouteMatrixModal() {
             const modal = document.getElementById('modal-route-matrix');
-            if (modal) modal.style.display = 'none';
+            if (modal) modal.classList.remove('open');
             playAudioFeedback('click');
         }
 

@@ -43,10 +43,11 @@ ROOT_DIR = Path(__file__).resolve().parent.parent.parent
 # Database Initialization & Job Management
 # ---------------------------------------------------------------------------
 
-def init_clone_jobs_table():
-    """Initializes persistent clone jobs schema in SQLite."""
+def init_clone_jobs_table(mark_stale: bool = False):
+    """Initializes persistent clone jobs schema in SQLite without mutating active jobs on import."""
     try:
-        with sqlite3.connect(DB_PATH, timeout=30.0) as conn:
+        from devi.memory.sqlite_factory import connect_sqlite
+        with connect_sqlite(DB_PATH, timeout=30.0) as conn:
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS telegram_clone_jobs (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -70,19 +71,20 @@ def init_clone_jobs_table():
                     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 )
             """)
-            # Cleanup stale jobs from prior process restarts
-            conn.execute("UPDATE telegram_clone_jobs SET status = 'interrupted' WHERE status = 'running'")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_clone_jobs_status ON telegram_clone_jobs(status, id DESC)")
+            if mark_stale:
+                conn.execute("UPDATE telegram_clone_jobs SET status = 'interrupted' WHERE status = 'running'")
             conn.commit()
     except Exception as e:
         logger.error(f"[!] Error initializing clone jobs table: {e}")
-
-init_clone_jobs_table()
 
 def create_clone_job(user_id: int, source_chat: str, target_chat: str, job_type: str = "group",
                      source_topic_id: int = 0, target_topic_id: int = 0,
                      progress_msg_id: int = 0, progress_chat_id: int = 0) -> int:
     """Inserts a new persistent clone job record into database."""
-    with sqlite3.connect(DB_PATH, timeout=30.0) as conn:
+    init_clone_jobs_table(mark_stale=False)
+    from devi.memory.sqlite_factory import connect_sqlite
+    with connect_sqlite(DB_PATH, timeout=30.0) as conn:
         cur = conn.execute("""
             INSERT INTO telegram_clone_jobs 
             (user_id, source_chat, target_chat, job_type, source_topic_id, target_topic_id, progress_msg_id, progress_chat_id, status)
@@ -1034,7 +1036,6 @@ class DeepClonerEngine:
                                                 file_name=orig_filename or "4GB Protected File",
                                                 phase="⚠️ Skipped (>2GB Non-Premium)"
                                             )
-                                    cloned_count += 1
                                     success = True
                                     break
 
