@@ -2,6 +2,12 @@
 
 This log permanently documents root causes, architectural patterns, historical bugs, and applied fixes across all systems.
 
+## 📅 Log Entry: Thursday, 3 December 2026 | 12:29 AM IST
+
+### 111. Fixed `_scan_rule` Topic Gap Skipping (`min_id=0` + O(1) `is_processed` Lookup)
+* **Root Cause**: `_scan_rule()` used `get_topic_watermark()` (`SELECT MAX(msg_id) FROM forwarded`) as `min_id`. If even one later message succeeded while earlier messages failed to DLQ, `min_id` skipped all earlier failed messages on restart and immediately re-marked the topic `completed`.
+* **Fix**: `_scan_rule()` now scans active/incomplete topics with `min_id=0` so `StateManager.is_processed()` skips already-forwarded messages in O(1) RAM while catching every earlier failed/missing item. Verified with `test_pause_resume_watermark_hashtags.py` and `test_topic_completion_guard.py` (`6 passed`).
+
 ## 📅 Log Entry: Wednesday, 2 December 2026 | 11:57 PM IST
 
 ### 110. Step 6: Sentinel Telemetry/Port Fix, `>2GB` Count Fix, Lazy FFmpeg & Systemd Hardening

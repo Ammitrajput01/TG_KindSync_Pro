@@ -4947,7 +4947,8 @@ class TerminalPlatform:
                 pass
 
         if rule.get("source_topic"):
-            min_id = await self.state.get_topic_watermark(rule["source_chat"], rule["source_topic"], rule["target_chat"], rule.get("target_topic", 0))
+            # Scan topic from 0 so O(1) is_processed() catches any earlier failed/DLQ gaps
+            min_id = 0
         else:
             min_id = await self.state.get_watermark(rule["source_chat"])
         src_p = _parse_chat_id(rule["source_chat"])
