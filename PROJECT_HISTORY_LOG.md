@@ -2,6 +2,22 @@
 
 This log permanently documents root causes, architectural patterns, historical bugs, and applied fixes across all systems.
 
+## 📅 Log Entry: Wednesday, 2 December 2026 | 11:36 PM IST
+
+### 106. Step 1: Fixed BE Mine Missing Files (`MemoryStreamer` Transient Retry + `TopicCompletionTracker` Partial-Topic Guard)
+* **User Directive & Forensic Root Cause**:
+  - `BE Mine` topics (e.g., `Prepladder Edition 6.0 RR` `#10332`: 2 forwarded, 776 failed in `dead_letter.jsonl`; `Prep Xi Qnd na` `#10330`: 13 forwarded, 24 failed; `PW FMGE Predictor` `#10331`: 2 forwarded, 3 failed) were marked `completed`, auto-closed (`BE Mine closed the topic`), and posted `✅ TOPIC COMPLETED` summary cards claiming `t_state["enqueued"]` items delivered.
+  - **Root Causes**:
+    1. `MemoryStreamer.stream_media` (`tg_kindsync_pro.py`) only retried `FileReferenceExpiredError`, not transient `ValueError('Request was unsuccessful 6 time(s)')` / `FloodWaitError` / socket drops, and fell back mid-file from `ParallelTransferrer` to `_send_chunk` reusing the same `file_id`.
+    2. `TopicCompletionTracker` (`_check_topic_complete`) passed `t_state["enqueued"]` instead of actual `succeeded`, and unconditionally called `mark_clone_topic_completed()` + `publish_topic_summary_and_index()` (which ran `AUTO_CLOSE_TOPICS`) even when `failed > 0`.
+* **Applied Fixes**:
+  1. `tg_kindsync_pro.py`:
+     - `MemoryStreamer.stream_media`: removed mid-file `file_id` reuse on `ParallelTransferrer` failure (raises cleanly for outer retry loop with fresh `file_id`, disabling `ParallelTransferrer` on retry `attempt >= 1`), and added exponential backoff + `FloodWaitError` sleep retry for transient `Request was unsuccessful` / socket / timeout errors with full `in_flight` task cancellation.
+     - `PipelineProcessor.execute`: returns structured result dict (`ok`, `skipped`, `items`, `failed`, `videos`, `docs`, `photos`, `bytes`).
+     - `_scan_rule` / `worker_supervisor` / `_check_topic_complete`: tracks real `succeeded`, `failed`, `videos`, `docs`, `photos`, `bytes`; skips `mark_clone_topic_completed()` when `failed > 0`.
+  2. `devi/operator/deep_cloner.py` (`publish_topic_summary_and_index`): when `stats["failed"] > 0`, posts `⚠️ TOPIC PARTIAL (RETRY NEEDED)` with delivered vs failed counts and skips `AUTO_TOPIC_DONE_BADGE` and `AUTO_CLOSE_TOPICS`.
+  3. Added regression tests in `tests/test_topic_completion_guard.py`.
+
 ## 📅 Log Entry: Saturday, 28 November 2026 | 12:45 AM IST
 
 ### 105. A-to-Z Upgrade: Bold Footer, Topic Auto-Close, Per-Topic Real-Time Summary/Index, YouTube MP4/Auto-Update/HLS/`curl_cffi`, Rich IST Briefing, Log/Backup Rotation & Web Dashboard Optimization

@@ -3232,7 +3232,7 @@ class MemoryStreamer:
 
                 stream = _get_download_stream()
 
-                if size >= 2 * 1024 * 1024:
+                if size >= 2 * 1024 * 1024 and attempt == 0:
                     try:
                         from fast_transfer import ParallelTransferrer
                         uploader = ParallelTransferrer(client, dc_id=client.session.dc_id)
@@ -3273,22 +3273,12 @@ class MemoryStreamer:
                         payload = bytes(buffer[:UP_CHUNK_SIZE])
                         del buffer[:UP_CHUNK_SIZE]
                         if uploader:
-                            try:
-                                await uploader.upload_part(payload)
-                                part_idx += 1
-                                uploaded_bytes += len(payload)
-                                self.metrics["bytes_uploaded"] += len(payload)
-                                if self.ui_callback:
-                                    self.ui_callback(name, min(size, uploaded_bytes), size)
-                            except Exception as up_err:
-                                logger.info(f"Parallel uploader fallback to standard send_chunk: {up_err}")
-                                with suppress(Exception):
-                                    await uploader._cleanup()
-                                uploader = None
-                                t = asyncio.create_task(self._send_chunk(client, file_id, part_idx, total_parts, payload, is_big))
-                                in_flight.add(t)
-                                task_sizes[t] = len(payload)
-                                part_idx += 1
+                            await uploader.upload_part(payload)
+                            part_idx += 1
+                            uploaded_bytes += len(payload)
+                            self.metrics["bytes_uploaded"] += len(payload)
+                            if self.ui_callback:
+                                self.ui_callback(name, min(size, uploaded_bytes), size)
                         else:
                             t = asyncio.create_task(self._send_chunk(client, file_id, part_idx, total_parts, payload, is_big))
                             in_flight.add(t)
@@ -3305,22 +3295,12 @@ class MemoryStreamer:
                 if buffer:
                     payload = bytes(buffer)
                     if uploader:
-                        try:
-                            await uploader.upload_part(payload)
-                            part_idx += 1
-                            uploaded_bytes += len(payload)
-                            self.metrics["bytes_uploaded"] += len(payload)
-                            if self.ui_callback:
-                                self.ui_callback(name, min(size, uploaded_bytes), size)
-                        except Exception as up_err:
-                            logger.info(f"Parallel uploader fallback to standard send_chunk: {up_err}")
-                            with suppress(Exception):
-                                await uploader._cleanup()
-                            uploader = None
-                            t = asyncio.create_task(self._send_chunk(client, file_id, part_idx, total_parts, payload, is_big))
-                            in_flight.add(t)
-                            task_sizes[t] = len(payload)
-                            part_idx += 1
+                        await uploader.upload_part(payload)
+                        part_idx += 1
+                        uploaded_bytes += len(payload)
+                        self.metrics["bytes_uploaded"] += len(payload)
+                        if self.ui_callback:
+                            self.ui_callback(name, min(size, uploaded_bytes), size)
                     else:
                         t = asyncio.create_task(self._send_chunk(client, file_id, part_idx, total_parts, payload, is_big))
                         in_flight.add(t)
@@ -3328,13 +3308,7 @@ class MemoryStreamer:
                         part_idx += 1
 
                 if uploader:
-                    try:
-                        await uploader.finish_upload()
-                    except Exception as fin_err:
-                        logger.info(f"Parallel uploader finish fallback: {fin_err}")
-                        with suppress(Exception):
-                            await uploader._cleanup()
-                        uploader = None
+                    await uploader.finish_upload()
                 if not uploader:
                     while in_flight:
                         await drain_one(in_flight, task_sizes)
@@ -3346,17 +3320,34 @@ class MemoryStreamer:
                 return InputFile(id=file_id, parts=part_idx, name=name, md5_checksum="")
 
             except (FileReferenceExpiredError, RPCError, Exception) as e:
+                if isinstance(e, asyncio.CancelledError) or stop_event.is_set():
+                    raise
                 if uploader:
                     with suppress(Exception):
                         await uploader._cleanup()
-                err_str = str(e).lower()
-                is_expired = isinstance(e, FileReferenceExpiredError) or "file reference has expired" in err_str or "filereference" in err_str
-                if is_expired and attempt < max_file_ref_retries - 1:
-                    for t in in_flight:
-                        t.cancel()
+                for t in in_flight:
+                    t.cancel()
+                if in_flight:
                     with suppress(Exception):
                         await asyncio.gather(*in_flight, return_exceptions=True)
-                    
+
+                err_str = str(e).lower()
+                is_expired = isinstance(e, FileReferenceExpiredError) or "file reference has expired" in err_str or "filereference" in err_str
+                is_transient = (
+                    isinstance(e, (FloodWaitError, OSError, ConnectionError, asyncio.TimeoutError))
+                    or any(tok in err_str for tok in (
+                        "request was unsuccessful",
+                        "server closed",
+                        "connection",
+                        "timeout",
+                        "timed out",
+                        "flood",
+                        "part number is invalid",
+                        "savebigfilepart",
+                        "savefilepart",
+                    ))
+                )
+                if is_expired and attempt < max_file_ref_retries - 1:
                     chat_peer = getattr(msg, "chat_id", None) or getattr(msg, "peer_id", None)
                     if chat_peer:
                         try:
@@ -3370,6 +3361,11 @@ class MemoryStreamer:
                                 continue
                         except Exception:
                             pass
+                elif is_transient and attempt < max_file_ref_retries - 1:
+                    wait_s = min(int(getattr(e, "seconds", 0) or 0) + 1, 60) if isinstance(e, FloodWaitError) else min(4.0 * (2 ** attempt), 20.0)
+                    logger.warning(f"Stream attempt {attempt + 1}/{max_file_ref_retries} hit transient error ({type(e).__name__}: {str(e)[:80]}), retrying cleanly in {wait_s:.1f}s...")
+                    await asyncio.sleep(wait_s)
+                    continue
                 raise e
 
 def extract_smart_hashtags(text: str) -> str:
@@ -4105,7 +4101,7 @@ class PipelineProcessor:
                 unprocessed_messages.append(m)
 
         if not unprocessed_messages and not self.cfg.run_dlq:
-            return
+            return {"ok": True, "skipped": True, "items": 0, "failed": 0, "videos": 0, "docs": 0, "photos": 0, "bytes": 0}
 
         active_messages = unprocessed_messages if unprocessed_messages else item.messages
         global THUMB_MODE
@@ -4458,8 +4454,7 @@ class PipelineProcessor:
                         saved_pool = self.session_mgr.pool_mode
                         self.session_mgr.pool_mode = False
                         try:
-                            await self.execute(item, stop_event)
-                            return
+                            return await self.execute(item, stop_event)
                         finally:
                             self.session_mgr.pool_mode = saved_pool
                     except Exception as retry_primary_err:
@@ -4492,16 +4487,25 @@ class PipelineProcessor:
                     with suppress(Exception):
                         os.remove(t_path)
 
+        item_videos = 0
+        item_docs = 0
+        item_photos = 0
+        item_bytes = 0
         if success_flag:
             for m in active_messages:
                 await self.state.mark_completed(source_chat, m.id, target_chat, target_topic or 0, source_topic=source_topic or 0)
                 if not was_skipped:
+                    f_obj = getattr(m, "file", None)
+                    item_bytes += int(getattr(f_obj, "size", 0) or 0)
                     if getattr(m, "video", None):
                         self.metrics["videos_sent"] = self.metrics.get("videos_sent", 0) + 1
+                        item_videos += 1
                     elif getattr(m, "document", None):
                         self.metrics["docs_sent"] = self.metrics.get("docs_sent", 0) + 1
+                        item_docs += 1
                     elif getattr(m, "photo", None):
                         self.metrics["photos_sent"] = self.metrics.get("photos_sent", 0) + 1
+                        item_photos += 1
                     elif getattr(m, "text", None):
                         self.metrics["text_sent"] = self.metrics.get("text_sent", 0) + 1
             if was_skipped:
@@ -4548,6 +4552,16 @@ class PipelineProcessor:
                 await asyncio.sleep(actual_delay)
         else:
             self.metrics["errors_count"] += len(active_messages)
+        return {
+            "ok": bool(success_flag),
+            "skipped": bool(was_skipped),
+            "items": len(active_messages) if (success_flag and not was_skipped) else 0,
+            "failed": len(active_messages) if not success_flag else 0,
+            "videos": item_videos,
+            "docs": item_docs,
+            "photos": item_photos,
+            "bytes": item_bytes,
+        }
 
 # ============================================================
 # 12. UNIFIED TERMINAL PLATFORM & RESPONSIVE DASHBOARD
@@ -4950,6 +4964,13 @@ class TerminalPlatform:
             "target_topic": tgt_topic,
             "pending": 0,
             "enqueued": 0,
+            "succeeded": 0,
+            "failed": 0,
+            "skipped": 0,
+            "videos": 0,
+            "docs": 0,
+            "photos": 0,
+            "bytes": 0,
             "scan_done": False,
             "finalized": False,
             "started_at": time.monotonic(),
@@ -5021,12 +5042,16 @@ class TerminalPlatform:
         st = t_state["source_topic"]
         tc = t_state["target_chat"]
         tt = t_state["target_topic"]
-        if st:
+        succeeded_cnt = int(t_state.get("succeeded", 0) or 0)
+        failed_cnt = int(t_state.get("failed", 0) or 0)
+        if st and failed_cnt == 0:
             with suppress(Exception):
                 if hasattr(self.state, "mark_clone_topic_completed"):
                     await self.state.mark_clone_topic_completed(sc, st, tc, tt)
                     self.log(f"[bold green]✔ Topic {st} fully uploaded & marked COMPLETED in SQLite![/]")
-        if t_state["enqueued"] > 0 and tt:
+        elif st and failed_cnt > 0:
+            self.log(f"[bold yellow]⚠️ Topic {st} finished with {failed_cnt} failed items (in DLQ). NOT marking completed or closing.[/]")
+        if (succeeded_cnt > 0 or failed_cnt > 0) and tt:
             with suppress(Exception):
                 from devi.operator.deep_cloner import publish_topic_summary_and_index
                 u_cli = client or (self.session_mgr.get_client() if self.session_mgr else None)
@@ -5038,7 +5063,15 @@ class TerminalPlatform:
                     target_chat_id=int(_parse_chat_id(tc)),
                     target_topic_id=int(tt),
                     topic_title=f"Topic #{tt}",
-                    stats={"cloned": t_state["enqueued"], "elapsed_sec": elapsed_s},
+                    stats={
+                        "cloned": succeeded_cnt,
+                        "videos": int(t_state.get("videos", 0) or 0),
+                        "docs": int(t_state.get("docs", 0) or 0),
+                        "photos": int(t_state.get("photos", 0) or 0),
+                        "bytes": int(t_state.get("bytes", 0) or 0),
+                        "failed": failed_cnt,
+                        "elapsed_sec": elapsed_s,
+                    },
                     post_summary=True,
                     update_index=True,
                 )
@@ -5364,6 +5397,8 @@ class TerminalPlatform:
                 break
 
             item = None
+            exec_res = None
+            exec_crashed = False
             try:
                 try:
                     item = await asyncio.wait_for(self.queue.get(), timeout=1.0)
@@ -5384,17 +5419,31 @@ class TerminalPlatform:
                     self.queue.task_done()
                     break
 
-                await proc.execute(item, self.stop_evt)
+                exec_res = await proc.execute(item, self.stop_evt)
                 
                 items_processed += 1
                 if items_processed % 50 == 0:
                     gc.collect()
             except Exception as e:
+                exec_crashed = True
                 self.log(f"[red]Worker {wid} Crash: {e}[/]")
             finally:
                 if item is not None:
                     t_st = self._topic_tracker.get(getattr(item, "rule_index", -1))
                     if t_st:
+                        if exec_crashed:
+                            t_st["failed"] += len(getattr(item, "messages", [1]))
+                        elif isinstance(exec_res, dict) and exec_res.get("ok"):
+                            if exec_res.get("skipped"):
+                                t_st["skipped"] += 1
+                            else:
+                                t_st["succeeded"] += int(exec_res.get("items", 1) or 0)
+                                t_st["videos"] += int(exec_res.get("videos", 0) or 0)
+                                t_st["docs"] += int(exec_res.get("docs", 0) or 0)
+                                t_st["photos"] += int(exec_res.get("photos", 0) or 0)
+                                t_st["bytes"] += int(exec_res.get("bytes", 0) or 0)
+                        else:
+                            t_st["failed"] += int((exec_res or {}).get("failed", 0) or len(getattr(item, "messages", [1])))
                         t_st["pending"] = max(0, t_st["pending"] - 1)
                         if t_st["scan_done"] and t_st["pending"] == 0:
                             asyncio.create_task(self._check_topic_complete(item.rule_index))

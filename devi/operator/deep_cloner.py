@@ -612,6 +612,7 @@ async def publish_topic_summary_and_index(
     docs = int(stats.get("documents", stats.get("docs", 0)))
     photos = int(stats.get("photos", 0))
     total_cloned = int(stats.get("cloned", videos + docs + photos))
+    failed_cnt = int(stats.get("failed", 0) or 0)
     elapsed_s = int(stats.get("elapsed_sec", 0))
     dur_str = f"{elapsed_s // 60}m {elapsed_s % 60}s" if elapsed_s >= 60 else f"{elapsed_s}s"
     size_mb = float(stats.get("bytes", 0)) / (1024 * 1024)
@@ -705,17 +706,23 @@ async def publish_topic_summary_and_index(
         except Exception as idx_err:
             logger.warning(f"⚠️ Per-topic pinned index update note: {idx_err}")
 
-    if post_summary and total_cloned > 0:
+    if post_summary and (total_cloned > 0 or failed_cnt > 0):
         jump_line = ""
         if pinned_msg_id:
             clean_cid = str(target_chat_id).replace("-100", "", 1)
             j_url = f"https://t.me/c/{clean_cid}/{tid}/{pinned_msg_id}" if tid > 1 else f"https://t.me/c/{clean_cid}/{pinned_msg_id}"
             jump_line = f"\n📌 <a href=\"{j_url}\"><b>Open Pinned Topic Index</b></a>"
         vol_line = f" | 💾 <b>Volume:</b> <code>{size_str}</code>" if size_mb > 0.1 else ""
+        header_line = (
+            f"⚠️ <b>TOPIC PARTIAL (RETRY NEEDED): {html.escape(clean_title)}</b>"
+            if failed_cnt > 0
+            else f"✅ <b>TOPIC COMPLETED: {html.escape(clean_title)}</b> 🎉"
+        )
+        fail_line = f"\n❌ <b>Failed (Saved to DLQ):</b> <code>{failed_cnt}</code> items" if failed_cnt > 0 else ""
         summary_html = (
-            f"✅ <b>TOPIC COMPLETED: {html.escape(clean_title)}</b> 🎉\n"
+            f"{header_line}\n"
             f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
-            f"📦 <b>Total Delivered:</b> <code>{total_cloned}</code> items (🎬 {videos} | 📑 {docs} | 🖼️ {photos})\n"
+            f"📦 <b>Total Delivered:</b> <code>{total_cloned}</code> items (🎬 {videos} | 📑 {docs} | 🖼️ {photos}){fail_line}\n"
             f"⏱️ <b>Elapsed:</b> <code>{dur_str}</code>{vol_line}"
             f"{jump_line}\n"
             f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
@@ -733,13 +740,13 @@ async def publish_topic_summary_and_index(
                 peer = await _safe_resolve_entity(user_client, target_chat_id)
                 await user_client.send_message(peer, summary_html, reply_to=(tid if tid > 1 else None), parse_mode="html", link_preview=False)
 
-    if tid > 1 and os.getenv("AUTO_TOPIC_DONE_BADGE", "false").strip().lower() in ("true", "1", "yes"):
+    if failed_cnt == 0 and tid > 1 and os.getenv("AUTO_TOPIC_DONE_BADGE", "false").strip().lower() in ("true", "1", "yes"):
         if not clean_title.startswith("✅") and user_client:
             with suppress(Exception):
                 peer = await _safe_resolve_entity(user_client, target_chat_id)
                 await user_client(EditForumTopicRequest(peer=peer, topic_id=tid, title=f"✅ {clean_title}"[:128]))
 
-    if tid > 1 and os.getenv("AUTO_CLOSE_TOPICS", "false").strip().lower() in ("true", "1", "yes"):
+    if failed_cnt == 0 and tid > 1 and os.getenv("AUTO_CLOSE_TOPICS", "false").strip().lower() in ("true", "1", "yes"):
         await set_forum_topic_closed(bot_token, user_client, target_chat_id, tid, closed=True)
 
 
