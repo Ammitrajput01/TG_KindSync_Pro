@@ -332,16 +332,20 @@ class ParallelTransferrer:
                     for s in self.senders
                     if isinstance(s, DownloadSender)
                 ]
-                for task in tasks:
-                    chunk = await task
-                    if not chunk:
-                        done = True
-                        for rem in tasks:
-                            if not rem.done():
-                                rem.cancel()
-                        break
-                    yield chunk
-                    part += 1
+                try:
+                    for task in tasks:
+                        chunk = await task
+                        if not chunk:
+                            done = True
+                            break
+                        yield chunk
+                        part += 1
+                finally:
+                    for rem in tasks:
+                        if not rem.done():
+                            rem.cancel()
+                    if tasks:
+                        await asyncio.gather(*tasks, return_exceptions=True)
         finally:
             await self._cleanup()
 

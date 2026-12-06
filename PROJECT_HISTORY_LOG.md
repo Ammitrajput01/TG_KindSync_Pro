@@ -2,6 +2,16 @@
 
 This log permanently documents root causes, architectural patterns, historical bugs, and applied fixes across all systems.
 
+## 📅 Log Entry: Monday, 7 December 2026 | 01:20 AM IST
+
+### 121. Fixed Mid-Stream Corruption in `MemoryStreamer._get_download_stream()` & `ParallelTransferrer.download()` Task Leak
+* **Forensic Root Cause**:
+  - `MemoryStreamer._get_download_stream()` (`tg_kindsync_pro.py:3240-3249`) caught `ParallelTransferrer.download()` exceptions mid-stream and fell back to `dl_client.iter_download()` **from byte 0 inside the same `stream` generator**, appending duplicate bytes to an already partially uploaded `file_id` and failing with `Request was unsuccessful 6 time(s)`.
+  - `ParallelTransferrer.download()` (`fast_transfer.py:335-341`) exited on the first failing task without cancelling/gathering remaining `DownloadSender.next()` tasks, causing `Task exception was never retrieved` storms.
+* **Applied Fixes**:
+  - `tg_kindsync_pro.py`: Removed mid-stream `except` fallback inside `_get_download_stream()`; `attempt == 0` uses `ParallelTransferrer` and `attempt >= 1` starts cleanly from byte 0 with a fresh `file_id` via `dl_client.iter_download()`.
+  - `fast_transfer.py`: Wrapped `for task in tasks:` in `try ... finally:` to cancel and `asyncio.gather(..., return_exceptions=True)` all sibling tasks cleanly.
+
 ## 📅 Log Entry: Monday, 7 December 2026 | 01:06 AM IST
 
 ### 120. Added Automatic `>2GB / >4GB` Video Auto-Splitter (`Part 1/N`) Across `tg_kindsync_pro.py` & `deep_cloner.py`

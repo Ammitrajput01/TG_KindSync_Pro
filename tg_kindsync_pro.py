@@ -3246,18 +3246,15 @@ class MemoryStreamer:
 
             uploader = None
             try:
-                # ⚡ FAST MTPROTO MULTI-SOCKET PARALLEL ACCELERATOR (25+ MB/s Wire Speed)
-                async def _get_download_stream(_m=msg, _s=size):
-                    if _s >= 2 * 1024 * 1024:
-                        try:
-                            from fast_transfer import ParallelTransferrer
-                            dc_id, input_loc = utils.get_input_location(_m.media)
-                            downloader = ParallelTransferrer(dl_client, dc_id=dc_id)
-                            async for chk in downloader.download(input_loc, file_size=_s, part_size_kb=512, connection_count=4):
-                                yield chk
-                            return
-                        except Exception as fe:
-                            logger.info(f"Fast parallel downloader fallback to iter_download: {fe}")
+                # ⚡ FAST MTPROTO MULTI-SOCKET PARALLEL ACCELERATOR (attempt 0 only; attempt >= 1 uses clean iter_download from byte 0)
+                async def _get_download_stream(_m=msg, _s=size, _att=attempt):
+                    if _s >= 2 * 1024 * 1024 and _att == 0:
+                        from fast_transfer import ParallelTransferrer
+                        dc_id, input_loc = utils.get_input_location(_m.media)
+                        downloader = ParallelTransferrer(dl_client, dc_id=dc_id)
+                        async for chk in downloader.download(input_loc, file_size=_s, part_size_kb=512, connection_count=4):
+                            yield chk
+                        return
                     async for chk in dl_client.iter_download(_m.media, request_size=DL_CHUNK_SIZE, chunk_size=DL_CHUNK_SIZE, file_size=_s):
                         yield chk
 
