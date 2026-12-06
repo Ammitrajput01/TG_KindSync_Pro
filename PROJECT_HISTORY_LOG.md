@@ -2,6 +2,15 @@
 
 This log permanently documents root causes, architectural patterns, historical bugs, and applied fixes across all systems.
 
+## 📅 Log Entry: Sunday, 6 December 2026 | 11:28 PM IST
+
+### 113. Fixed GitHub CI Master Test Suite Failure (`no such table: telegram_clone_jobs`)
+* **Forensic Root Cause**:
+  - Since commit `b92160f` (Log Entry 109), `init_clone_jobs_table()` was removed from `devi/operator/deep_cloner.py` import-time so sibling services would not mutate `running` jobs on import.
+  - However, `get_clone_job()` and `get_active_clone_jobs()` in `devi/operator/deep_cloner.py` queried `telegram_clone_jobs` without ensuring schema initialization first. On a fresh GitHub Actions runner (`tests/run_all_tests.py` -> `test_unified_strip_and_isolation.py` -> `bot._build_clone_status_card_data()`), `16/17` suites passed while that 1 suite failed with `sqlite3.OperationalError: no such table: telegram_clone_jobs`.
+* **Applied Fix**:
+  - `devi/operator/deep_cloner.py`: Added `init_clone_jobs_table(mark_stale=False)` calls at the start of `get_clone_job()` and `get_active_clone_jobs()` so fresh databases initialize `telegram_clone_jobs` safely without mutating active jobs.
+
 ## 📅 Log Entry: Sunday, 6 December 2026 | 06:32 PM IST
 
 ### 112. Fixed Anonymous Admin `/clone` `0/0` Bot-Fallback & Unified Strip Words Sync

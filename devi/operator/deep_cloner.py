@@ -143,6 +143,7 @@ async def async_update_clone_job_progress(job_id: int, cloned_inc: int = 0, last
 
 def get_clone_job(job_id: int) -> Optional[dict]:
     """Retrieves clone job status."""
+    init_clone_jobs_table(mark_stale=False)
     with sqlite3.connect(DB_PATH, timeout=20.0) as conn:
         conn.row_factory = sqlite3.Row
         row = conn.execute("SELECT * FROM telegram_clone_jobs WHERE id = ?", (job_id,)).fetchone()
@@ -150,6 +151,7 @@ def get_clone_job(job_id: int) -> Optional[dict]:
 
 def get_active_clone_jobs(user_id: Optional[int] = None) -> List[dict]:
     """Lists currently running or paused clone jobs."""
+    init_clone_jobs_table(mark_stale=False)
     with sqlite3.connect(DB_PATH, timeout=20.0) as conn:
         conn.row_factory = sqlite3.Row
         if user_id:
