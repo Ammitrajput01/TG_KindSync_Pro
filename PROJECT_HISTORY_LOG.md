@@ -2,6 +2,16 @@
 
 This log permanently documents root causes, architectural patterns, historical bugs, and applied fixes across all systems.
 
+## 📅 Log Entry: Monday, 7 December 2026 | 01:33 AM IST
+
+### 122. Fixed `/clone <source>` Inside Forum Topics Being Misrouted to Empty Single-Message Clone
+* **Forensic Root Cause**:
+  - In Telegram Forum Topics, `message.reply_to_message` is populated with the topic's root service message (`message_id == thread_id`).
+  - `devi/operator/telegram_bot.py:10551` checked `and not reply_to`, causing 1-argument `/clone <source>` inside any forum topic to fall through to CASE B (single-message clone of the empty service message `thread_id`), which set `cloned = True` even with no media/text.
+* **Applied Fixes (`devi/operator/telegram_bot.py`)**:
+  - Added `is_real_reply` check excluding `reply_to["message_id"] == thread_id` so 1-argument `/clone <source>` inside any topic triggers `DeepClonerEngine`.
+  - Guarded `cloned = True` in MTProto single-message fallback so empty service messages never report false success.
+
 ## 📅 Log Entry: Monday, 7 December 2026 | 01:20 AM IST
 
 ### 121. Fixed Mid-Stream Corruption in `MemoryStreamer._get_download_stream()` & `ParallelTransferrer.download()` Task Leak

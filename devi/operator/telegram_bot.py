@@ -10541,6 +10541,12 @@ class DeviTelegramBot:
             tgt_top = 0
             job_type = "group"
 
+            is_real_reply = bool(
+                reply_to
+                and reply_to.get("message_id")
+                and (not thread_id or int(reply_to.get("message_id")) != int(thread_id))
+            )
+
             if len(parts) >= 3:
                 # Explicit two-argument mode: /clone <source> <target> [src_top] [tgt_top]
                 src_chat_input, src_top_url = self._extract_chat_and_topic(parts[1])
@@ -10548,7 +10554,7 @@ class DeviTelegramBot:
                 src_top = int(parts[3]) if len(parts) >= 4 and parts[3].isdigit() else src_top_url
                 tgt_top = int(parts[4]) if len(parts) >= 5 and parts[4].isdigit() else tgt_top_url
                 job_type = "topic" if (src_top > 0 or tgt_top > 0) else "group"
-            elif len(parts) == 2 and is_group_context and not reply_to:
+            elif len(parts) == 2 and is_group_context and not is_real_reply:
                 # 1-Click Smart Context Mode: user typed /clone <source_link> directly in target group/topic
                 src_chat_input, src_top_url = self._extract_chat_and_topic(parts[1])
                 if src_chat_input:
@@ -10704,7 +10710,7 @@ class DeviTelegramBot:
             from_chat = None
             from_msg = None
 
-            if reply_to and reply_to.get("message_id"):
+            if is_real_reply and reply_to and reply_to.get("message_id"):
                 from_chat = chat_id
                 from_msg = reply_to["message_id"]
             elif len(parts) > 1:
@@ -10773,14 +10779,16 @@ class DeviTelegramBot:
                                     caption=clean_cap,
                                     reply_to=thread_id
                                 )
+                                cloned = True
                             elif src_msg.text:
                                 await user_client.send_message(
                                     chat_id,
                                     clean_cap,
                                     reply_to=thread_id
                                 )
-                            cloned = True
-                            await self._send_message(session, chat_id, "✔ <b>Cloned Successfully via MTProto Vault!</b> <i>(Content protection bypassed & tags stripped)</i> 🩺", message_thread_id=thread_id)
+                                cloned = True
+                            if cloned:
+                                await self._send_message(session, chat_id, "✔ <b>Cloned Successfully via MTProto Vault!</b> <i>(Content protection bypassed & tags stripped)</i> 🩺", message_thread_id=thread_id)
                 except Exception as ex_mt:
                     logger.warning(f"MTProto fallback clone failed: {ex_mt}")
 
