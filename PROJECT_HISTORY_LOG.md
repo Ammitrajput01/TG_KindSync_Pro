@@ -2,6 +2,15 @@
 
 This log permanently documents root causes, architectural patterns, historical bugs, and applied fixes across all systems.
 
+## 📅 Log Entry: Monday, 7 December 2026 | 01:06 AM IST
+
+### 120. Added Automatic `>2GB / >4GB` Video Auto-Splitter (`Part 1/N`) Across `tg_kindsync_pro.py` & `deep_cloner.py`
+* **Forensic Root Cause**:
+  - Previously, `run_local_splitter_tool()` only split local PC files, while `MemoryStreamer.stream_media()` and `deep_cloner.py` rejected or skipped `>2GB` files on non-Premium accounts (`>4GB` on Premium).
+* **Applied Fixes**:
+  - `devi/operator/deep_cloner.py`: Added shared `split_file_for_telegram()` (`ffmpeg -c copy` segment splitter with binary `.partNNN` fallback), allowed Tier 1 instant server-side copy for `>2GB` non-Premium items in non-protected groups, and replaced the Tier 2 `>2GB` skip-to-DLQ block with automatic `<=1.9GB` Part `1/N` splitting & cleanup.
+  - `tg_kindsync_pro.py`: Added `OversizeMediaError` in `MemoryStreamer.stream_media()` and caught it in `PipelineProcessor.execute()` to download, split via `split_file_for_telegram()`, upload `Part 1/N` cleanly, and purge temp files in `finally:`.
+
 ## 📅 Log Entry: Monday, 7 December 2026 | 12:48 AM IST
 
 ### 119. Fixed Sequential Per-Topic Barrier in `scanner_multiple()` + Summary Error Logging

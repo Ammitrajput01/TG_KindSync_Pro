@@ -3123,6 +3123,14 @@ async def preflight_verify_routing(client, cfg: AppConfig) -> bool:
 # ============================================================
 # 10. NON-BLOCKING STREAMER (512KB IN-MEMORY DIRECT CHUNKS)
 # ============================================================
+class OversizeMediaError(RuntimeError):
+    """Raised when a media file exceeds the current account's single-upload MTProto part limit (2GB free / 4GB Premium)."""
+    def __init__(self, size_bytes: int, is_premium: bool):
+        self.size_bytes = size_bytes
+        self.is_premium = is_premium
+        super().__init__(f"File size ({size_bytes / (1024**3):.2f} GB) exceeds single-part limit ({'4GB' if is_premium else '2GB'}).")
+
+
 class MemoryStreamer:
     def __init__(self, rpc: RPCGuard, cfg: AppConfig, metrics: dict, ui_callback=None):
         self.rpc = rpc
@@ -3169,7 +3177,7 @@ class MemoryStreamer:
             client._cached_is_premium = is_prem
         max_parts_limit = 8000 if is_prem else 4000
         if total_parts > max_parts_limit:
-            raise RuntimeError(f"File size ({size / (1024**3):.2f} GB) exceeds Telegram MTProto limit ({'4GB' if is_prem else '2GB'}).")
+            raise OversizeMediaError(size, is_prem)
         file_id = generate_random_long()
 
         # Extract MIME type and document attributes
@@ -4373,54 +4381,88 @@ class PipelineProcessor:
                                 logger.debug(f"Direct server-side media copy bypass: {ex_direct}")
 
                         if not direct_media_copied:
-                            # Tier 2: High-Speed In-Memory RAM Streamer (For restricted channels or expired references)
-                            file = await self.streamer.stream_media(m, stop_event, client=client)
-                            if _defer_headers:
-                                await self.send_session_headers(source_chat, source_topic, target_chat, target_topic, client)
-                                await self.check_and_send_subject_header(active_messages, target_chat, resolved_topic, client, silent_mode)
-                            orig_doc = getattr(getattr(m, "media", None), "document", None)
-                            file_sanitized_name = getattr(file, "name", "") or ""
-                            attrs = []
-                            if orig_doc and hasattr(orig_doc, "attributes"):
-                                for a in orig_doc.attributes:
-                                    if isinstance(a, DocumentAttributeFilename):
-                                        attrs.append(DocumentAttributeFilename(file_name=file_sanitized_name or a.file_name))
-                                    elif isinstance(a, DocumentAttributeVideo):
-                                        vid_w = int(getattr(a, "w", 0) or 0)
-                                        vid_h = int(getattr(a, "h", 0) or 0)
-                                        if vid_w <= 0 or vid_h <= 0:
-                                            vid_w, vid_h = 1280, 720
-                                        attrs.append(DocumentAttributeVideo(
-                                            duration=int(getattr(a, "duration", 0) or 0),
-                                            w=vid_w,
-                                            h=vid_h,
-                                            supports_streaming=True
-                                        ))
-                                    elif isinstance(a, DocumentAttributeAudio):
-                                        attrs.append(a)
+                            # Tier 2: High-Speed In-Memory RAM Streamer (with automatic Part 1/2 splitter if >2GB free / >4GB Premium)
+                            try:
+                                file = await self.streamer.stream_media(m, stop_event, client=client)
+                            except OversizeMediaError:
+                                self.log(f"[cyan]✂️ Oversize media detected for msg #{m.id} — auto-splitting into <=1.9GB parts...[/]")
+                                dl_client = getattr(self, "primary_client", None) or client
+                                tmp_dir = Path("cache") / f"split_{m.id}"
+                                tmp_dir.mkdir(parents=True, exist_ok=True)
+                                raw_name = getattr(getattr(m, "file", None), "name", None) or f"lecture_{m.id}.mp4"
+                                tmp_path = tmp_dir / re.sub(r'[<>:"/\\|?*]', '_', raw_name)
+                                split_parts = []
+                                try:
+                                    from fast_transfer import fast_download, fast_upload
+                                    from devi.operator.deep_cloner import split_file_for_telegram
+                                    try:
+                                        await fast_download(dl_client, m, str(tmp_path), max_connections=4)
+                                    except Exception:
+                                        await dl_client.download_media(m, file=str(tmp_path))
+                                    split_parts = await asyncio.to_thread(split_file_for_telegram, tmp_path, 1900 * 1024 * 1024)
+                                    if _defer_headers:
+                                        await self.send_session_headers(source_chat, source_topic, target_chat, target_topic, client)
+                                        await self.check_and_send_subject_header(active_messages, target_chat, resolved_topic, client, silent_mode)
+                                    for p_idx, p_file in enumerate(split_parts, start=1):
+                                        p_cap = f"🎬 **Part {p_idx}/{len(split_parts)}**\n\n{cap_main}" if len(split_parts) > 1 else cap_main
+                                        up_handle = await fast_upload(client, str(p_file), file_name=p_file.name, max_connections=4)
+                                        sent_media = await self.rpc.execute(
+                                            lambda c, _uh=up_handle, _pc=p_cap: c.send_file(_parse_chat_id(target_chat), _uh, caption=_pc, thumb=t_path, reply_to=resolved_topic, parse_mode="md", supports_streaming=True, silent=silent_mode),
+                                            client=client, timeout=180.0
+                                        )
+                                finally:
+                                    import shutil as _sh
+                                    _sh.rmtree(tmp_dir, ignore_errors=True)
+                                file = None
 
-                            if file_sanitized_name and not any(isinstance(x, DocumentAttributeFilename) for x in attrs):
-                                attrs.append(DocumentAttributeFilename(file_name=file_sanitized_name))
+                            if file is not None:
+                                if _defer_headers:
+                                    await self.send_session_headers(source_chat, source_topic, target_chat, target_topic, client)
+                                    await self.check_and_send_subject_header(active_messages, target_chat, resolved_topic, client, silent_mode)
+                            if file is not None:
+                                orig_doc = getattr(getattr(m, "media", None), "document", None)
+                                file_sanitized_name = getattr(file, "name", "") or ""
+                                attrs = []
+                                if orig_doc and hasattr(orig_doc, "attributes"):
+                                    for a in orig_doc.attributes:
+                                        if isinstance(a, DocumentAttributeFilename):
+                                            attrs.append(DocumentAttributeFilename(file_name=file_sanitized_name or a.file_name))
+                                        elif isinstance(a, DocumentAttributeVideo):
+                                            vid_w = int(getattr(a, "w", 0) or 0)
+                                            vid_h = int(getattr(a, "h", 0) or 0)
+                                            if vid_w <= 0 or vid_h <= 0:
+                                                vid_w, vid_h = 1280, 720
+                                            attrs.append(DocumentAttributeVideo(
+                                                duration=int(getattr(a, "duration", 0) or 0),
+                                                w=vid_w,
+                                                h=vid_h,
+                                                supports_streaming=True
+                                            ))
+                                        elif isinstance(a, DocumentAttributeAudio):
+                                            attrs.append(a)
 
-                            mime_t = str(getattr(orig_doc, "mime_type", "") or "").lower()
-                            is_video_type = (
-                                getattr(m, "video", None) is not None
-                                or mime_t.startswith("video/")
-                                or file_sanitized_name.lower().endswith((".mp4", ".mkv", ".mov", ".ts", ".webm", ".avi"))
-                            )
-                            has_vid_attr = any(isinstance(x, DocumentAttributeVideo) for x in attrs)
-                            if is_video_type and not has_vid_attr:
-                                attrs.append(DocumentAttributeVideo(
-                                    duration=0,
-                                    w=1280,
-                                    h=720,
-                                    supports_streaming=True
-                                ))
+                                if file_sanitized_name and not any(isinstance(x, DocumentAttributeFilename) for x in attrs):
+                                    attrs.append(DocumentAttributeFilename(file_name=file_sanitized_name))
 
-                            sent_media = await self.rpc.execute(
-                                lambda c: c.send_file(_parse_chat_id(target_chat), file, caption=cap_main, thumb=t_path, attributes=attrs if attrs else None, reply_to=resolved_topic, parse_mode="md", supports_streaming=True, silent=silent_mode),
-                                client=client, timeout=120.0
-                            )
+                                mime_t = str(getattr(orig_doc, "mime_type", "") or "").lower()
+                                is_video_type = (
+                                    getattr(m, "video", None) is not None
+                                    or mime_t.startswith("video/")
+                                    or file_sanitized_name.lower().endswith((".mp4", ".mkv", ".mov", ".ts", ".webm", ".avi"))
+                                )
+                                has_vid_attr = any(isinstance(x, DocumentAttributeVideo) for x in attrs)
+                                if is_video_type and not has_vid_attr:
+                                    attrs.append(DocumentAttributeVideo(
+                                        duration=0,
+                                        w=1280,
+                                        h=720,
+                                        supports_streaming=True
+                                    ))
+
+                                sent_media = await self.rpc.execute(
+                                    lambda c: c.send_file(_parse_chat_id(target_chat), file, caption=cap_main, thumb=t_path, attributes=attrs if attrs else None, reply_to=resolved_topic, parse_mode="md", supports_streaming=True, silent=silent_mode),
+                                    client=client, timeout=120.0
+                                )
 
                         if cap_overflow and sent_media:
                             reply_id = getattr(sent_media, "id", None) or resolved_topic

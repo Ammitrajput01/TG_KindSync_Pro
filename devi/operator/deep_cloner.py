@@ -869,6 +869,71 @@ async def resolve_source_topic_title(client: TelegramClient, source_chat, topic_
 # Virtual Reorder Buffer (VROB) & Monotonic Sequence Barrier
 # ---------------------------------------------------------------------------
 
+def split_file_for_telegram(file_path: Path, max_part_bytes: int = 1900 * 1024 * 1024) -> List[Path]:
+    """Splits an oversized file (>2GB free / >4GB Premium) into playable ffmpeg video parts or binary .partNNN chunks."""
+    import math, shutil, subprocess
+    if not file_path.exists():
+        return []
+    total_size = file_path.stat().st_size
+    if total_size <= max_part_bytes:
+        return [file_path]
+
+    num_parts = max(2, math.ceil(total_size / max_part_bytes))
+    is_video = file_path.suffix.lower() in (".mp4", ".mkv", ".mov", ".webm", ".avi")
+    parts: List[Path] = []
+
+    if is_video and shutil.which("ffmpeg") and shutil.which("ffprobe"):
+        try:
+            probe = subprocess.run(
+                ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", str(file_path)],
+                capture_output=True, text=True, timeout=30
+            )
+            dur = float((probe.stdout or "0").strip() or 0)
+            if dur > 10:
+                seg_dur = dur / num_parts
+                for idx in range(num_parts):
+                    out_p = file_path.with_name(f"{file_path.stem}_part{idx+1}of{num_parts}{file_path.suffix}")
+                    cmd = ["ffmpeg", "-y", "-ss", f"{idx * seg_dur:.2f}", "-i", str(file_path)]
+                    if idx < num_parts - 1:
+                        cmd += ["-t", f"{seg_dur:.2f}"]
+                    cmd += ["-c", "copy", "-avoid_negative_ts", "make_zero", str(out_p)]
+                    res = subprocess.run(cmd, capture_output=True, timeout=600)
+                    if res.returncode == 0 and out_p.exists() and 0 < out_p.stat().st_size <= max_part_bytes:
+                        parts.append(out_p)
+                    else:
+                        for p in parts:
+                            p.unlink(missing_ok=True)
+                        parts.clear()
+                        break
+                if len(parts) == num_parts:
+                    return parts
+        except Exception as e:
+            logger.warning(f"ffmpeg split fallback to binary chunks for {file_path.name}: {e}")
+            for p in parts:
+                p.unlink(missing_ok=True)
+            parts.clear()
+
+    buf_size = 8 * 1024 * 1024
+    with open(file_path, "rb") as src:
+        for idx in range(num_parts):
+            out_p = file_path.with_name(f"{file_path.name}.part{idx+1:03d}")
+            written = 0
+            with open(out_p, "wb") as dst:
+                while written < max_part_bytes:
+                    to_read = min(buf_size, max_part_bytes - written)
+                    chunk = src.read(to_read)
+                    if not chunk:
+                        break
+                    dst.write(chunk)
+                    written += len(chunk)
+            if written > 0:
+                parts.append(out_p)
+            else:
+                out_p.unlink(missing_ok=True)
+                break
+    return parts
+
+
 class MonotonicSequenceBarrier:
     """
     Enforces strict monotonic FIFO commit order (Tomasulo Reorder Buffer pattern).
@@ -1028,7 +1093,16 @@ class DeepClonerEngine:
                                         thumb_to_attach = str(cand)
                                         break
                             tier1_success = False
-                            if thumb_mode != "custom" or not thumb_to_attach:
+                            file_size = getattr(msg, "file", None) and getattr(msg.file, "size", 0) or 0
+                            if not hasattr(self, "_is_premium"):
+                                try:
+                                    me_acc = await user_client.get_me()
+                                    self._is_premium = bool(getattr(me_acc, "premium", False))
+                                except Exception:
+                                    self._is_premium = False
+                            _max_allowed = (4000 if self._is_premium else 2000) * 1024 * 1024
+
+                            if thumb_mode != "custom" or not thumb_to_attach or file_size > _max_allowed:
                                 try:
                                     # Tier 1: Instant Server-Side Cloud Pointer Copy (0.15s, 0 bytes bandwidth, 0 disk/RAM)
                                     sent_media_msg = await user_client.send_file(
@@ -1043,44 +1117,6 @@ class DeepClonerEngine:
                                     logger.info(f"Tier 1 copy failed for msg #{msg.id} ({ex_fwd}). Falling back to Tier 2 Protected Content Streamer...")
 
                             if not tier1_success:
-                                # Guard against Non-Premium 2GB limit on Protected/Restricted Content
-                                file_size = getattr(msg, "file", None) and getattr(msg.file, "size", 0) or 0
-                                if not hasattr(self, "_is_premium"):
-                                    try:
-                                        me_acc = await user_client.get_me()
-                                        self._is_premium = bool(getattr(me_acc, "premium", False))
-                                    except Exception:
-                                        self._is_premium = False
-
-                                if file_size > 2000 * 1024 * 1024 and not self._is_premium:
-                                    dlq_err = f"File exceeds non-premium 2GB limit ({file_size / (1024*1024):.1f}MB) in protected channel. Direct pointer copy failed; re-upload skipped."
-                                    logger.warning(f"⚠️ msg #{msg.id}: {dlq_err}")
-                                    dlq_file = ROOT_DIR / "dead_letter.jsonl"
-                                    with suppress(Exception):
-                                        rec = {
-                                            "ts": datetime.now(timezone.utc).isoformat(),
-                                            "chat": str(source_chat_id),
-                                            "msg": int(msg.id),
-                                            "error": dlq_err,
-                                            "target_chat": str(target_chat_id),
-                                            "target_topic": int(target_topic_id or 0),
-                                            "file_name": orig_filename or "large_file",
-                                            "file_size_mb": round(file_size / (1024*1024), 2)
-                                        }
-                                        with open(dlq_file, "a", encoding="utf-8") as df:
-                                            df.write(json.dumps(rec) + "\n")
-                                    if progress_callback:
-                                        with suppress(Exception):
-                                            await progress_callback(
-                                                top_name=topic_title,
-                                                cur_m=cloned_count + 1,
-                                                tot_m=total_count,
-                                                top_cloned=cloned_count,
-                                                file_name=orig_filename or "4GB Protected File",
-                                                phase="⚠️ Skipped (>2GB Non-Premium)"
-                                            )
-                                    success = True
-                                    break
 
                                 # Tier 2: Protected Content High-Speed Streaming Fallback with Original Filename & Attributes
                                 import tempfile
@@ -1147,35 +1183,47 @@ class DeepClonerEngine:
                                         dl_start_t = asyncio.get_event_loop().time()
                                         last_cb_t[0] = 0.0
 
-                                        # Fast MTProto Parallel Upload
+                                        # Fast MTProto Parallel Upload (auto-splits if file > _max_allowed)
+                                        part_paths = [Path(dl_res)]
+                                        if Path(dl_res).stat().st_size > _max_allowed:
+                                            logger.info(f"✂️ Auto-splitting {safe_name} into <=1.9GB parts for account limit...")
+                                            part_paths = await asyncio.to_thread(split_file_for_telegram, Path(dl_res), 1900 * 1024 * 1024)
                                         try:
-                                            uploaded_handle = await fast_upload(
-                                                user_client,
-                                                str(dl_res),
-                                                file_name=safe_name,
-                                                progress_callback=_make_stream_cb("⚡ ⬆️ Fast DC Upload"),
-                                                max_connections=6,
-                                            )
-                                            sent_media_msg = await user_client.send_file(
-                                                tgt_peer,
-                                                file=uploaded_handle,
-                                                caption=cleaned_caption,
-                                                thumb=thumb_to_attach,
-                                                attributes=clean_doc_attrs,
-                                                reply_to=reply_hdr,
-                                            )
-                                        except Exception as fe_up:
-                                            logger.warning("Fast upload encountered %s, falling back to standard send_file", fe_up)
-                                            sent_media_msg = await user_client.send_file(
-                                                tgt_peer,
-                                                file=str(dl_res),
-                                                caption=cleaned_caption,
-                                                thumb=thumb_to_attach,
-                                                attributes=clean_doc_attrs,
-                                                reply_to=reply_hdr,
-                                                part_size_kb=512,
-                                                progress_callback=_make_stream_cb("⬆️ Uploading")
-                                            )
+                                            for p_idx, p_file in enumerate(part_paths, start=1):
+                                                p_cap = f"🎬 **Part {p_idx}/{len(part_paths)}**\n\n{cleaned_caption}" if len(part_paths) > 1 else cleaned_caption
+                                                p_name = p_file.name if len(part_paths) > 1 else safe_name
+                                                try:
+                                                    uploaded_handle = await fast_upload(
+                                                        user_client,
+                                                        str(p_file),
+                                                        file_name=p_name,
+                                                        progress_callback=_make_stream_cb(f"⚡ ⬆️ Fast DC Upload ({p_idx}/{len(part_paths)})" if len(part_paths) > 1 else "⚡ ⬆️ Fast DC Upload"),
+                                                        max_connections=6,
+                                                    )
+                                                    sent_media_msg = await user_client.send_file(
+                                                        tgt_peer,
+                                                        file=uploaded_handle,
+                                                        caption=p_cap,
+                                                        thumb=thumb_to_attach,
+                                                        attributes=clean_doc_attrs if len(part_paths) == 1 else None,
+                                                        reply_to=reply_hdr,
+                                                    )
+                                                except Exception as fe_up:
+                                                    logger.warning("Fast upload encountered %s, falling back to standard send_file", fe_up)
+                                                    sent_media_msg = await user_client.send_file(
+                                                        tgt_peer,
+                                                        file=str(p_file),
+                                                        caption=p_cap,
+                                                        thumb=thumb_to_attach,
+                                                        attributes=clean_doc_attrs if len(part_paths) == 1 else None,
+                                                        reply_to=reply_hdr,
+                                                        progress_callback=_make_stream_cb("⬆️ Uploading")
+                                                    )
+                                        finally:
+                                            for p_file in part_paths:
+                                                with suppress(Exception):
+                                                    if p_file.exists():
+                                                        p_file.unlink()
                                     else:
                                         raise RuntimeError(f"Download returned empty for msg #{msg.id}")
                                 finally:
