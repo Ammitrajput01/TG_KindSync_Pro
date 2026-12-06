@@ -2,6 +2,14 @@
 
 This log permanently documents root causes, architectural patterns, historical bugs, and applied fixes across all systems.
 
+## 📅 Log Entry: Monday, 7 December 2026 | 12:28 AM IST
+
+### 117. Fixed `web_dashboard.py` `_ws_telemetry_broadcast_loop` `NameError: HAS_ORJSON`
+* **Forensic Root Cause**:
+  - `_ws_telemetry_broadcast_loop()` in `web_dashboard.py` referenced undefined `HAS_ORJSON`, silently catching `NameError` in its `except Exception:` loop and preventing WebSocket telemetry packets from reaching the browser.
+* **Applied Fix**:
+  - Defined `_orjson` (`try: import orjson as _orjson ... except ImportError: _orjson = None`) at module level in `web_dashboard.py` and switched `_ws_telemetry_broadcast_loop()` to `_orjson.dumps(payload).decode("utf-8") if _orjson is not None else json.dumps(payload)`.
+
 ## 📅 Log Entry: Monday, 7 December 2026 | 12:25 AM IST
 
 ### 116. Next-Gen Breakthrough Upgrades: DC Auth-Key Caching, `aria2c` + `bgutil` PO-Token, `zram` + `libjemalloc2` + `tcp_notsent_lowat`

@@ -21,6 +21,10 @@ Features:
 import os
 import sys
 import json
+try:
+    import orjson as _orjson
+except ImportError:
+    _orjson = None
 import time
 import logging
 import socket
@@ -2047,7 +2051,7 @@ class DashboardServer:
                 await asyncio.sleep(2.5)
                 if self.ws_telemetry_clients:
                     payload = await asyncio.to_thread(self._build_status_dict)
-                    msg = orjson.dumps(payload).decode("utf-8") if HAS_ORJSON else json.dumps(payload)
+                    msg = _orjson.dumps(payload).decode("utf-8") if _orjson is not None else json.dumps(payload)
                     dead = []
                     for ws in list(self.ws_telemetry_clients):
                         try:
