@@ -2,6 +2,18 @@
 
 This log permanently documents root causes, architectural patterns, historical bugs, and applied fixes across all systems.
 
+## 📅 Log Entry: Monday, 7 December 2026 | 12:42 AM IST
+
+### 118. Fixed `BE Mine` Orphan Headings, 2GB Hardcoded Cap on Premium Accounts & `GetFileRequest` Flood/Drops
+* **Forensic Root Causes**:
+  1. `tg_kindsync_pro.py:3162` hardcoded `total_parts > 4000` (2 GB), rejecting **207** 2–4 GB videos in `BE Mine` even on Telegram Premium accounts (which support `8000` parts / 4 GB).
+  2. `tg_kindsync_pro.py:4170-4173` posted `send_session_headers()` and `check_and_send_subject_header()` **before** `stream_media()` succeeded, leaving orphan headings/blank topic cards whenever media failed to DLQ.
+  3. `MemoryStreamer.stream_media()` opened `8 + 6 = 14` `ParallelTransferrer` sockets per file, triggering `GetFileRequest` flood waits and `Request was unsuccessful 6 time(s)`.
+* **Applied Fixes (`tg_kindsync_pro.py`)**:
+  - Dynamically check `client.get_me().premium` (cached on `client._cached_is_premium`) to allow `8000` parts (4 GB) for Premium accounts and `4000` (2 GB) for free accounts.
+  - Defer `send_session_headers()` and `check_and_send_subject_header()` for restricted single-media items until `stream_media()` succeeds.
+  - Reduced `ParallelTransferrer` sockets in `MemoryStreamer` to `4` download + `4` upload (`8` total) to eliminate DC flood/socket drops.
+
 ## 📅 Log Entry: Monday, 7 December 2026 | 12:28 AM IST
 
 ### 117. Fixed `web_dashboard.py` `_ws_telemetry_broadcast_loop` `NameError: HAS_ORJSON`

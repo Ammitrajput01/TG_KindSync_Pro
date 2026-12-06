@@ -3159,8 +3159,17 @@ class MemoryStreamer:
             raise RuntimeError(f"Invalid media size for message {msg.id}.")
         is_big = size >= BIG_FILE_THRESHOLD
         total_parts = math.ceil(size / UP_CHUNK_SIZE)
-        if total_parts > 4000:
-            raise RuntimeError("File size exceeds Telegram MTProto limits.")
+        is_prem = getattr(client, "_cached_is_premium", None)
+        if is_prem is None:
+            try:
+                _me = await client.get_me()
+                is_prem = bool(getattr(_me, "premium", False))
+            except Exception:
+                is_prem = False
+            client._cached_is_premium = is_prem
+        max_parts_limit = 8000 if is_prem else 4000
+        if total_parts > max_parts_limit:
+            raise RuntimeError(f"File size ({size / (1024**3):.2f} GB) exceeds Telegram MTProto limit ({'4GB' if is_prem else '2GB'}).")
         file_id = generate_random_long()
 
         # Extract MIME type and document attributes
@@ -3236,7 +3245,7 @@ class MemoryStreamer:
                             from fast_transfer import ParallelTransferrer
                             dc_id, input_loc = utils.get_input_location(_m.media)
                             downloader = ParallelTransferrer(dl_client, dc_id=dc_id)
-                            async for chk in downloader.download(input_loc, file_size=_s, part_size_kb=512, connection_count=8):
+                            async for chk in downloader.download(input_loc, file_size=_s, part_size_kb=512, connection_count=4):
                                 yield chk
                             return
                         except Exception as fe:
@@ -3250,7 +3259,7 @@ class MemoryStreamer:
                     try:
                         from fast_transfer import ParallelTransferrer
                         uploader = ParallelTransferrer(client, dc_id=client.session.dc_id)
-                        upload_conns = min(6, ParallelTransferrer.get_optimal_connections(size))
+                        upload_conns = min(4, ParallelTransferrer.get_optimal_connections(size))
                         await uploader.init_upload(file_id=file_id, file_size=size, part_size_kb=512, connection_count=upload_conns)
                     except Exception as ue:
                         uploader = None
@@ -4166,11 +4175,18 @@ class PipelineProcessor:
 
         silent_mode = os.getenv("SILENT_MODE", "false").strip().lower() in ("true", "1", "yes")
 
-        # Post topic sequence headers (Welcome -> Topic Card -> Let's Start) before first material item
-        await self.send_session_headers(source_chat, source_topic, target_chat, target_topic, client)
-
-        # Post sleek Subject Header Divider on subject switch (Option 3 style: ✨ 🦴 **ANATOMY** ✨  #Anatomy)
-        await self.check_and_send_subject_header(active_messages, target_chat, resolved_topic, client, silent_mode)
+        # Defer topic headers for restricted single-media items until stream_media succeeds (prevents orphan headings on failed files)
+        _is_single_media = (
+            len(active_messages) == 1
+            and getattr(active_messages[0], "media", None) is not None
+            and (hasattr(active_messages[0].media, "document") or hasattr(active_messages[0].media, "photo"))
+        )
+        _defer_headers = _is_single_media and (str(source_chat) in self._restricted_channels)
+        if not _defer_headers:
+            # Post topic sequence headers (Welcome -> Topic Card -> Let's Start) before first material item
+            await self.send_session_headers(source_chat, source_topic, target_chat, target_topic, client)
+            # Post sleek Subject Header Divider on subject switch (Option 3 style: ✨ 🦴 **ANATOMY** ✨  #Anatomy)
+            await self.check_and_send_subject_header(active_messages, target_chat, resolved_topic, client, silent_mode)
 
         success_flag = False
         direct_forward_success = False
@@ -4359,6 +4375,9 @@ class PipelineProcessor:
                         if not direct_media_copied:
                             # Tier 2: High-Speed In-Memory RAM Streamer (For restricted channels or expired references)
                             file = await self.streamer.stream_media(m, stop_event, client=client)
+                            if _defer_headers:
+                                await self.send_session_headers(source_chat, source_topic, target_chat, target_topic, client)
+                                await self.check_and_send_subject_header(active_messages, target_chat, resolved_topic, client, silent_mode)
                             orig_doc = getattr(getattr(m, "media", None), "document", None)
                             file_sanitized_name = getattr(file, "name", "") or ""
                             attrs = []
