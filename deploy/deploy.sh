@@ -19,14 +19,18 @@ CURRENT_USER=$(whoami)
 # 1. Update system packages & Apply High-Throughput TCP BBR Tuning
 echo "[+] Step 1/5: Installing System Dependencies & Build Tools..."
 sudo apt-get update -y
-sudo apt-get install -y python3 python3-pip python3-venv build-essential libffi-dev libssl-dev git curl iptables-persistent netfilter-persistent 2>/dev/null || sudo apt-get install -y python3 python3-pip python3-venv build-essential libffi-dev libssl-dev git curl
+sudo apt-get install -y python3 python3-pip python3-venv build-essential libffi-dev libssl-dev git curl aria2 libjemalloc2 zram-config iptables-persistent netfilter-persistent 2>/dev/null || sudo apt-get install -y python3 python3-pip python3-venv build-essential libffi-dev libssl-dev git curl aria2
 
-# Scale Linux TCP Socket Buffers & Enable Google BBR for 45+ MB/s wire throughput to Telegram DCs
+# Scale Linux TCP Socket Buffers, Backpressure (tcp_notsent_lowat) & Enable Google BBR
+sudo sysctl -w net.core.default_qdisc=fq 2>/dev/null || true
 sudo sysctl -w net.core.rmem_max=16777216 2>/dev/null || true
 sudo sysctl -w net.core.wmem_max=16777216 2>/dev/null || true
 sudo sysctl -w net.ipv4.tcp_rmem="4096 87380 16777216" 2>/dev/null || true
 sudo sysctl -w net.ipv4.tcp_wmem="4096 65536 16777216" 2>/dev/null || true
 sudo sysctl -w net.ipv4.tcp_congestion_control=bbr 2>/dev/null || true
+sudo sysctl -w net.ipv4.tcp_notsent_lowat=16384 2>/dev/null || true
+sudo sysctl -w net.core.somaxconn=10240 2>/dev/null || true
+sudo sysctl -w vm.swappiness=60 2>/dev/null || true
 
 # 2. Setup Python Virtual Environment
 echo "[+] Step 2/5: Setting up Python Virtual Environment..."
@@ -63,7 +67,7 @@ StartLimitBurst=5
 Type=simple
 User=${CURRENT_USER}
 WorkingDirectory=${CURRENT_DIR}
-Environment=\"PYTHONPATH=${CURRENT_DIR}\" \"PYTHONUNBUFFERED=1\" \"AUTO_START_LIVE=1\"
+Environment=\"PYTHONPATH=${CURRENT_DIR}\" \"PYTHONUNBUFFERED=1\" \"AUTO_START_LIVE=1\" \"MALLOC_ARENA_MAX=2\" \"PYTHONMALLOC=malloc\"
 ExecStart=${CURRENT_DIR}/.venv/bin/python -O ${CURRENT_DIR}/main.py --live
 Restart=on-failure
 RestartSec=5
@@ -90,7 +94,7 @@ StartLimitBurst=5
 Type=simple
 User=${CURRENT_USER}
 WorkingDirectory=${CURRENT_DIR}
-Environment=\"PYTHONPATH=${CURRENT_DIR}\" \"PYTHONUNBUFFERED=1\"
+Environment=\"PYTHONPATH=${CURRENT_DIR}\" \"PYTHONUNBUFFERED=1\" \"MALLOC_ARENA_MAX=2\" \"PYTHONMALLOC=malloc\"
 ExecStart=${CURRENT_DIR}/.venv/bin/python -O -m devi.operator.telegram_bot
 Restart=on-failure
 RestartSec=5
@@ -117,7 +121,7 @@ StartLimitBurst=5
 Type=simple
 User=${CURRENT_USER}
 WorkingDirectory=${CURRENT_DIR}
-Environment=\"PYTHONPATH=${CURRENT_DIR}\" \"PYTHONUNBUFFERED=1\"
+Environment=\"PYTHONPATH=${CURRENT_DIR}\" \"PYTHONUNBUFFERED=1\" \"MALLOC_ARENA_MAX=2\" \"PYTHONMALLOC=malloc\"
 ExecStart=${CURRENT_DIR}/.venv/bin/python -O ${CURRENT_DIR}/web_dashboard.py
 Restart=on-failure
 RestartSec=5
@@ -144,7 +148,7 @@ StartLimitBurst=5
 Type=simple
 User=${CURRENT_USER}
 WorkingDirectory=${CURRENT_DIR}
-Environment=\"PYTHONPATH=${CURRENT_DIR}\" \"PYTHONUNBUFFERED=1\" \"SENTINEL_DISABLE_WEB=1\"
+Environment=\"PYTHONPATH=${CURRENT_DIR}\" \"PYTHONUNBUFFERED=1\" \"SENTINEL_DISABLE_WEB=1\" \"MALLOC_ARENA_MAX=2\" \"PYTHONMALLOC=malloc\"
 ExecStart=${CURRENT_DIR}/.venv/bin/python -O ${CURRENT_DIR}/sentinel_observer.py --daemon --no-web
 Restart=on-failure
 RestartSec=5

@@ -2,6 +2,49 @@
 
 This log permanently documents root causes, architectural patterns, historical bugs, and applied fixes across all systems.
 
+## 📅 Log Entry: Monday, 7 December 2026 | 12:25 AM IST
+
+### 116. Next-Gen Breakthrough Upgrades: DC Auth-Key Caching, `aria2c` + `bgutil` PO-Token, `zram` + `libjemalloc2` + `tcp_notsent_lowat`
+* **Applied Upgrades**:
+  1. **`fast_transfer.py`**: Added 300s-TTL per-`(client, dc_id)` DC auth-key cache (`_DC_AUTH_CACHE` + `_DC_AUTH_LOCKS`) so cross-DC transfers reuse exported authorization instead of firing `ExportAuthorizationRequest` + `ImportAuthorizationRequest` + `InvokeWithLayerRequest` on every file.
+  2. **`devi/operator/media_downloader.py` & `requirements.txt`**: Wired `aria2c` 8-connection acceleration when available, fixed `filesize<None` DASH selector trap on H.264 MP4, and added `bgutil-ytdlp-pot-provider` + `msgspec`.
+  3. **`deploy/deploy.sh`**: Added `aria2`, `libjemalloc2`, `zram-config`, `net.ipv4.tcp_notsent_lowat=16384`, `net.core.somaxconn=10240`, and `vm.swappiness=60`.
+
+## 📅 Log Entry: Monday, 7 December 2026 | 12:18 AM IST
+
+### 115. Ultra-Lightweight VPS Memory/Speed Tuning & YouTube Playlist Auto-Topic Uploader Fixes (v2)
+* **Forensic Root Causes & Applied Fixes**:
+  1. **`MemoryStreamer` Infinite-Sleep Stall & `fast_transfer.py` (`tg_kindsync_pro.py`, `fast_transfer.py`)**:
+     - Fixed `while len(buffer) >= 4 * UP_CHUNK_SIZE:` (`tg_kindsync_pro.py:3265`) infinite sleep when `uploader` (`ParallelTransferrer`) was active by draining `UP_CHUNK_SIZE` via `uploader.upload_part()`, and throttled `clean_memory_after_transfer()` to files `>= 20 MB`.
+     - Fixed shared `self.client._init_request.query` mutation race in `fast_transfer.py` (`copy.copy`), removed dead `bytearray()`, and offloaded disk `read`/`write` to `asyncio.to_thread`.
+  2. **YouTube & Playlist Auto-Topic Uploader (`devi/operator/media_downloader.py`, `devi/operator/telegram_bot.py`)**:
+     - Fixed self-destructing custom thumbnails (`resolve_upload_thumbnail()` now outputs a Telegram-compliant `<=320x320`, `<=195KB` JPEG in `cache/media_downloads/`, never returning root `tg_thumb_cached.jpg` / `kind_doctor_thumb.jpg` for deletion; unlinks converted `.webp`/`.png`).
+     - Fixed `curl_cffi` full-RAM buffering (`cs.stream("GET", ...)` + `aiter_content`), `maybe_update_yt_dlp()` (`--no-cache-dir` + `returncode == 0` guard), playlist `ignoreerrors=True`, and `format_media_caption()` `<=1024` char cap (`MEDIA_CAPTION_TOO_LONG` fix).
+     - Fixed `_send_video` / `_send_audio` (`"thumbnail"` field + exact error logging), auto-created Forum Topics in General chat (`thread_id in (None, 1)`) named after playlists, switched `>45MB` uploads to `fast_upload` + `DocumentAttributeVideo(supports_streaming=True)` + shared playlist `user_cli`, and wrapped all downloads/uploads in `try...finally: cleanup_files(...)`.
+  3. **SQLite WAL/RAM & Systemd Tuning (`devi/memory/sqlite_factory.py`, `deploy/deploy.sh`, `deploy/tg-study-cloner.service`)**:
+     - Added `PRAGMA wal_autocheckpoint=500`, `cache_size=-16000` (16 MB), and `mmap_size=67108864` (`0` on Termux).
+     - Added `MALLOC_ARENA_MAX=2` and `PYTHONMALLOC=malloc` across systemd units, plus `-O` + `MemoryHigh=1.5G` / `MemoryMax=2.0G` on `tg-study-cloner.service`.
+
+## 📅 Log Entry: Monday, 7 December 2026 | 12:05 AM IST
+
+### 114. Full 4-Phase Perfection Upgrade: FloodWait Safety, Oracle VPS Load Reduction, Kind Doctor Bot Fixes & Web Dashboard Polish
+* **Forensic Root Causes & Applied Fixes**:
+  1. **FloodWait & Account Safety (`tg_kindsync_pro.py`, `devi/operator/deep_cloner.py`, `devi/operator/telegram_bot.py`)**:
+     - Cached `resolve_topic_id()` per `(chat_id, topic_id)` and `resolve_source_topic_title()` (eliminating per-message `GetForumTopicsRequest(limit=500)` RPC storms).
+     - Enforced `GLOBAL_RATE_BUDGETER.pace()` inside `RPCGuard.execute_chunk()`, removed the `60s` `FloodWaitError` sleep cap in `MemoryStreamer.stream_media` (now notifies `GLOBAL_CRUISE_CONTROLLER` & `GLOBAL_RATE_BUDGETER` and sleeps `e.seconds + 2`), and tuned `AdaptiveSpeedCruiseControl` (`12/20` on `<=2` CPU cores, `20/32` otherwise) + `deep_cloner` `max_connections=6`.
+     - Added HTTP `429` `retry_after` handling to `DeviTelegramBot._edit_message()`.
+  2. **Oracle Cloud VPS Load & Core Reliability (`tg_kindsync_pro.py`, `sentinel_observer.py`, `devi/operator/deep_cloner.py`, `devi/operator/strip_sync.py`)**:
+     - Fixed `StateManager.start()` (`LIMIT 20000` matching `BoundedLRUCache`) and `daemon_writer` retry loop (no self-deadlock on full queue); removed per-message `load_dotenv()` in `customize_caption()`; throttled headless `engine_telemetry.json` writes to `3.0s`.
+     - Wired `min_id=last_msg_id` resume in `clone_topic_stream()`, offloaded `_sync_job_control_from_db()` via `asyncio.to_thread`, and cached `libc.so.6` `malloc_trim`.
+     - Offloaded `BRIDGE.poll_logs()` and `read_db_metrics()` in `sentinel_observer.py` (`10.0s` headless sleep) and guarded `if dashboard is not None: await dashboard.stop()`.
+     - Fixed `strip_sync.py` empty-rules cache bypass and substring delete bug (`line_clean == clean_target` + `connect_sqlite`).
+  3. **Kind Doctor Bot & OSINT (`devi/operator/telegram_bot.py`, `devi/operator/handlers/account.py`, `devi/operator/osint_resolver.py`)**:
+     - Fixed `telegram_bot.py` `O(1)` router early `return` so all 23 clinical commands (`/gfr`, `/meld`, `/abg`, `/curb65`, `/wells`, `/pedia`, etc.) fall through cleanly.
+     - Fixed `@username` stripping (`re.sub(r'^(/[a-zA-Z0-9_]+)@[a-zA-Z0-9_]+', ...)`) so `@user` arguments work in groups, enabled `is_admin_for_chat` for group admins, fixed `inbox_open_` (`osint_resolver.resolve_from_local_db`), and wired `auth_consent_agree`/`auth_cancel`/`act_connect_init`/`act_telemetry`/`act_backup`/`act_topics`/`calc_*` callbacks.
+     - Added `ALTER TABLE sangmata_osint_cache` column migrations in `osint_resolver.py`.
+  4. **Web Dashboard & TMA 2.0 (`web_dashboard.py`, `web/static/js/dashboard.js`, `web/static/css/dashboard.css`, `web/templates/index.html`)**:
+     - Fixed `/api/backup/export?token=...`, TMA auto-auth login gate dismissal + status/WS start, WS-aware fallback polling (`2.5s`), terminal WS `15s` heartbeat, `orjson` WS serialization, `6.0s` deep telemetry cache, removed fake `'12h 45m'` ETA & fabricated file sizes, restored `3x2` `.permanent-metrics-grid`, and linked `#view-dlq` + `#view-research` in the sidebar.
+
 ## 📅 Log Entry: Sunday, 6 December 2026 | 11:28 PM IST
 
 ### 113. Fixed GitHub CI Master Test Suite Failure (`no such table: telegram_clone_jobs`)

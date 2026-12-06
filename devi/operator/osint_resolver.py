@@ -50,6 +50,19 @@ def get_db_conn() -> sqlite3.Connection:
             );
         """)
         conn.execute("CREATE INDEX IF NOT EXISTS idx_sangmata_uname ON sangmata_osint_cache(username);")
+        for _col, _coldef in (
+            ("full_name", "TEXT"),
+            ("raw_response", "TEXT"),
+            ("names_json", "TEXT"),
+            ("usernames_json", "TEXT"),
+            ("total_shifts", "INTEGER DEFAULT 0"),
+            ("cached_at", "REAL"),
+            ("updated_at", "TIMESTAMP"),
+        ):
+            try:
+                conn.execute(f"ALTER TABLE sangmata_osint_cache ADD COLUMN {_col} {_coldef}")
+            except sqlite3.OperationalError:
+                pass
         conn.execute("""
             CREATE TABLE IF NOT EXISTS biometric_name_vault (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,

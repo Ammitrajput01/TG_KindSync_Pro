@@ -173,6 +173,9 @@ def _tune_connection_socket(conn) -> None:
         pass
 
 
+_DC_AUTH_CACHE: dict = {}
+_DC_AUTH_LOCKS: dict = {}
+
 class ParallelTransferrer:
     """
     Orchestrates multiple MTProto connections against a Telegram DC
@@ -183,12 +186,12 @@ class ParallelTransferrer:
         self.client = client
         self.loop = client.loop or helpers.get_running_loop()
         self.dc_id = dc_id or client.session.dc_id
-        # Reuse existing auth key if target DC matches client session DC
-        self.auth_key = (
-            client.session.auth_key
-            if (not dc_id or client.session.dc_id == dc_id)
-            else None
-        )
+        # Reuse existing auth key if target DC matches client session DC, or check 300s DC cache
+        if not dc_id or client.session.dc_id == dc_id:
+            self.auth_key = client.session.auth_key
+        else:
+            cached = _DC_AUTH_CACHE.get((id(client), int(self.dc_id)))
+            self.auth_key = cached[0] if (cached and (time.monotonic() - cached[1]) < 300.0) else None
         self.senders: List[Union[DownloadSender, UploadSender]] = []
         self.upload_ticker = 0
 
@@ -230,13 +233,25 @@ class ParallelTransferrer:
         _tune_connection_socket(conn)
 
         if not self.auth_key:
-            auth = await self.client(ExportAuthorizationRequest(self.dc_id))
-            self.client._init_request.query = ImportAuthorizationRequest(
-                id=auth.id, bytes=auth.bytes
-            )
-            req = InvokeWithLayerRequest(LAYER, self.client._init_request)
-            await sender.send(req)
-            self.auth_key = sender.auth_key
+            cache_key = (id(self.client), int(self.dc_id))
+            lock = _DC_AUTH_LOCKS.setdefault(cache_key, asyncio.Lock())
+            async with lock:
+                cached = _DC_AUTH_CACHE.get(cache_key)
+                if cached and (time.monotonic() - cached[1]) < 300.0:
+                    self.auth_key = cached[0]
+                    sender.auth_key = self.auth_key
+                else:
+                    import copy
+                    auth = await self.client(ExportAuthorizationRequest(self.dc_id))
+                    init_req = copy.copy(self.client._init_request)
+                    init_req.query = ImportAuthorizationRequest(
+                        id=auth.id, bytes=auth.bytes
+                    )
+                    req = InvokeWithLayerRequest(LAYER, init_req)
+                    await sender.send(req)
+                    self.auth_key = sender.auth_key
+                    if self.auth_key:
+                        _DC_AUTH_CACHE[cache_key] = (self.auth_key, time.monotonic())
 
         return sender
 
@@ -458,7 +473,7 @@ async def fast_download(
             part_size_kb=part_size_kb,
             connection_count=max_connections,
         ):
-            out_f.write(chunk)
+            await asyncio.to_thread(out_f.write, chunk)
             downloaded_bytes += len(chunk)
             if progress_callback:
                 r = progress_callback(downloaded_bytes, size)
@@ -523,11 +538,10 @@ async def fast_upload(
 
     hash_md5 = hashlib.md5() if not is_large else None
     uploaded_bytes = 0
-    buffer = bytearray()
 
     try:
         while True:
-            chunk = f.read(part_size)
+            chunk = await asyncio.to_thread(f.read, part_size)
             if not chunk:
                 break
             if hash_md5:

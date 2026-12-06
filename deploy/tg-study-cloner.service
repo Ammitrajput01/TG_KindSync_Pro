@@ -6,13 +6,14 @@ After=network.target
 Type=simple
 User=ubuntu
 WorkingDirectory=/home/ubuntu/TG_KindSync_Pro
-Environment="PYTHONPATH=/home/ubuntu/TG_KindSync_Pro" "PYTHONUNBUFFERED=1"
-ExecStart=/home/ubuntu/TG_KindSync_Pro/.venv/bin/python scripts/run_study_help_clone.py
+Environment="PYTHONPATH=/home/ubuntu/TG_KindSync_Pro" "PYTHONUNBUFFERED=1" "MALLOC_ARENA_MAX=2" "PYTHONMALLOC=malloc"
+ExecStart=/home/ubuntu/TG_KindSync_Pro/.venv/bin/python -O scripts/run_study_help_clone.py
 Restart=always
 RestartSec=5
 LimitNOFILE=65535
 LimitNPROC=65535
-MemoryMax=3.5G
+MemoryHigh=1.5G
+MemoryMax=2.0G
 StandardOutput=append:/home/ubuntu/TG_KindSync_Pro/logs/study_help_clone.log
 StandardError=append:/home/ubuntu/TG_KindSync_Pro/logs/study_help_clone.log
 

@@ -112,18 +112,22 @@ async def maybe_update_yt_dlp(force: bool = False) -> bool:
             pass
     async with _YTDLP_UPDATE_LOCK:
         def _do_upd():
-            subprocess.run(
-                [sys.executable, "-m", "pip", "install", "--upgrade", "--no-deps", "-q", "yt-dlp"],
+            return subprocess.run(
+                [sys.executable, "-m", "pip", "install", "--no-cache-dir", "--upgrade", "--no-deps", "-q", "yt-dlp"],
                 capture_output=True, text=True, timeout=120,
             )
         try:
-            await asyncio.to_thread(_do_upd)
+            proc = await asyncio.to_thread(_do_upd)
+            if proc.returncode != 0:
+                logger.warning("yt-dlp auto-update failed (rc=%s): %s", proc.returncode, (proc.stderr or "")[:200])
+                return False
             marker.write_text(str(time.time()))
             if yt_dlp is not None:
                 importlib.reload(yt_dlp)
                 _isolate_yt_dlp_plugins()
             return True
-        except Exception:
+        except Exception as upd_err:
+            logger.debug("yt-dlp auto-update skipped: %s", upd_err)
             return False
 
 
@@ -209,29 +213,49 @@ def is_hls_url(url: str) -> bool:
     return bool(re.search(r'\.(m3u8|mpd)(?:\?.*)?$', u)) or "format=m3u8" in u
 
 
+def _compress_thumb_for_telegram(src_path: Path, out_jpg: Path) -> Optional[Path]:
+    """Converts & compresses thumbnail to Telegram-compliant JPEG (<=320x320, <=195KB)."""
+    try:
+        from PIL import Image
+        out_jpg.parent.mkdir(parents=True, exist_ok=True)
+        with Image.open(src_path) as im:
+            im_rgb = im.convert("RGB")
+            im_rgb.thumbnail((320, 320))
+            for q in (88, 75, 62, 48):
+                im_rgb.save(out_jpg, "JPEG", quality=q, optimize=True)
+                if out_jpg.stat().st_size <= 195 * 1024:
+                    return out_jpg
+        return out_jpg if out_jpg.is_file() else None
+    except Exception:
+        return None
+
+
 def resolve_upload_thumbnail(downloaded_thumb: Optional[Path] = None) -> Optional[Path]:
-    """Resolves 16:9 Kind Doctor cover when THUMB_MODE=custom, else converts downloaded thumb to JPG."""
+    """Resolves a Telegram-safe temp JPEG thumbnail (<=320px, <=195KB) without ever risking root static assets."""
+    import uuid
     root_dir = Path(__file__).resolve().parent.parent.parent
-    thumb_mode = os.getenv("THUMB_MODE", "custom").strip().lower()
-    enable_sig = os.getenv("ENABLE_SIGNATURE", "true").strip().lower() in ("true", "1", "yes")
-    if thumb_mode == "custom" and enable_sig:
-        for cand in (root_dir / "tg_thumb_cached.jpg", root_dir / "kind_doctor_thumb.jpg", root_dir / "assets" / "thumb.jpg"):
-            if cand.is_file() and cand.stat().st_size > 0:
-                return cand
+    dl_dir = root_dir / "cache" / "media_downloads"
+    dl_dir.mkdir(parents=True, exist_ok=True)
+
+    # Prefer the video's own downloaded thumbnail when available so YouTube videos keep their cover
     if downloaded_thumb and downloaded_thumb.is_file() and downloaded_thumb.stat().st_size > 0:
-        if downloaded_thumb.suffix.lower() in (".jpg", ".jpeg"):
-            return downloaded_thumb
-        try:
-            from PIL import Image
-            out_jpg = downloaded_thumb.with_suffix(".jpg")
-            with Image.open(downloaded_thumb) as im:
-                im.convert("RGB").save(out_jpg, "JPEG", quality=90)
-            return out_jpg
-        except Exception:
-            return downloaded_thumb
-    for cand in (root_dir / "tg_thumb_cached.jpg", root_dir / "kind_doctor_thumb.jpg"):
+        out_jpg = downloaded_thumb.with_name(f"tg_thumb_{uuid.uuid4().hex[:8]}.jpg")
+        res = _compress_thumb_for_telegram(downloaded_thumb, out_jpg)
+        if downloaded_thumb.suffix.lower() not in (".jpg", ".jpeg"):
+            try:
+                downloaded_thumb.unlink(missing_ok=True)
+            except Exception:
+                pass
+        if res:
+            return res
+
+    # Fallback to project custom cover, copied/compressed into temp cache so cleanup_files never deletes root assets
+    for cand in (root_dir / "tg_thumb_cached.jpg", root_dir / "kind_doctor_thumb.jpg", root_dir / "assets" / "thumb.jpg"):
         if cand.is_file() and cand.stat().st_size > 0:
-            return cand
+            out_jpg = dl_dir / f"tg_cover_{uuid.uuid4().hex[:8]}.jpg"
+            res = _compress_thumb_for_telegram(cand, out_jpg)
+            if res:
+                return res
     return None
 
 
@@ -316,7 +340,7 @@ class MediaDownloaderEngine:
             for strat in strategies:
                 cap_log = _YdlCaptureLogger()
                 opts = dict(base_opts)
-                opts["ignoreerrors"] = False
+                opts["ignoreerrors"] = True if ("list=" in url or "/playlist" in url) else False
                 opts["skip_download"] = True
                 opts["extract_flat"] = "in_playlist"
                 opts["playlistend"] = max_playlist_items
@@ -436,9 +460,16 @@ class MediaDownloaderEngine:
                 opts["format"] = "bestvideo[height<=360][vcodec^=avc1]+bestaudio[acodec^=mp4a]/bestvideo[height<=360][ext=mp4]+bestaudio[ext=m4a]/best[height<=360][ext=mp4]/best[height<=360]/best"
                 opts["merge_output_format"] = "mp4"
             else:
-                # Default: Best H.264 MP4 under 2GB (Telegram streamable)
-                opts["format"] = "bestvideo[vcodec^=avc1][filesize<1900M]+bestaudio[acodec^=mp4a]/bestvideo[ext=mp4][filesize<1900M]+bestaudio[ext=m4a]/best[ext=mp4]/best"
+                # Default: Best H.264 MP4 (Telegram streamable, avoid filesize<None trap on DASH)
+                opts["format"] = "bestvideo[vcodec^=avc1]+bestaudio[acodec^=mp4a]/bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best"
                 opts["merge_output_format"] = "mp4"
+
+            # Use aria2c multi-connection acceleration if installed on VPS/host
+            if shutil.which("aria2c"):
+                opts["external_downloader"] = "aria2c"
+                opts["external_downloader_args"] = {
+                    "aria2c": ["--max-connection-per-server=8", "--split=8", "--min-split-size=1M", "--quiet=true"]
+                }
 
             opts["ignoreerrors"] = False
             opts["postprocessor_args"] = {"Merger+ffmpeg": ["-movflags", "+faststart"]}
@@ -596,10 +627,13 @@ class MediaDownloaderEngine:
             if use_cffi:
                 from curl_cffi.requests import AsyncSession as CffiAsyncSession
                 async with CffiAsyncSession(impersonate="chrome") as cs:
-                    r = await cs.get(url, timeout=600)
-                    if r.status_code not in (200, 206):
-                        raise ValueError(f"HTTP {r.status_code} (curl_cffi) while downloading: {url}")
-                    target_path.write_bytes(r.content)
+                    async with cs.stream("GET", url, timeout=600) as r:
+                        if r.status_code not in (200, 206):
+                            raise ValueError(f"HTTP {r.status_code} (curl_cffi) while downloading: {url}")
+                        with open(target_path, "wb") as cf:
+                            async for chunk in r.aiter_content(chunk_size=65536):
+                                if chunk:
+                                    await asyncio.to_thread(cf.write, chunk)
 
             filesize = target_path.stat().st_size
             return {
@@ -668,16 +702,19 @@ class MediaDownloaderEngine:
         safe_d = html.escape(str(d_val))
         safe_tags = html.escape(str(tags))
 
-        caption_lines = [
-            f"{prefix}<b>{safe_t}</b>",
+        footer_lines = [
             "",
-            f"👤 <b>Faculty / Channel:</b> <code>{safe_u}</code>",
+            f"👤 <b>Faculty / Channel:</b> <code>{safe_u[:80]}</code>",
             f"⏱️ <b>Duration:</b> <code>{safe_d}</code> | ⚡ <b>HD Stream</b>",
             "",
-            f"🏷️ <i>{safe_tags}</i>",
+            f"🏷️ <i>{safe_tags[:200]}</i>",
             '📚 <a href="https://t.me/be_as_kind"><b>Kind Doctor &amp; Team</b></a> · 💬 <a href="https://t.me/KindDoc_bot"><b>Group Study Help 😉</b></a>',
         ]
-        return "\n".join(caption_lines)
+        footer_text = "\n".join(footer_lines)
+        max_title_len = max(60, 980 - len(prefix) - len(footer_text))
+        if len(safe_t) > max_title_len:
+            safe_t = safe_t[: max_title_len - 3] + "..."
+        return f"{prefix}<b>{safe_t}</b>\n{footer_text}"
 
 
 # Singleton Engine Instance

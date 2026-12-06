@@ -26,10 +26,14 @@ def connect_sqlite(
             conn.execute("PRAGMA journal_mode=WAL;")
         with suppress(Exception):
             conn.execute("PRAGMA synchronous=NORMAL;")
+        with suppress(Exception):
+            conn.execute("PRAGMA wal_autocheckpoint=500;")
     with suppress(Exception):
+        import os
+        _is_termux = bool(os.environ.get("TERMUX_VERSION") or os.environ.get("PREFIX", "").startswith("/data/data/com.termux"))
         conn.execute("PRAGMA temp_store=MEMORY;")
-        conn.execute("PRAGMA mmap_size=268435456;")
-        conn.execute("PRAGMA cache_size=-64000;")
+        conn.execute(f"PRAGMA mmap_size={0 if _is_termux else 67108864};")
+        conn.execute("PRAGMA cache_size=-16000;")
         conn.execute("PRAGMA busy_timeout=60000;")
     return conn
 

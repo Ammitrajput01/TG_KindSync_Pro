@@ -706,7 +706,7 @@ def get_deep_system_telemetry(force_refresh: bool = False) -> dict:
     """Extracts detailed, non-blocking telemetry for host hardware, OS, and active program daemons."""
     global _system_telemetry_cache, _system_telemetry_cache_time
     now = time.time()
-    if not force_refresh and _system_telemetry_cache and (now - _system_telemetry_cache_time < 2.0):
+    if not force_refresh and _system_telemetry_cache and (now - _system_telemetry_cache_time < 6.0):
         return _system_telemetry_cache
 
     vm_total_gb = 0.0
@@ -1154,16 +1154,7 @@ class DashboardServer:
                             t_name = topic_map.get(int(t_id), f"Topic #{t_id}") if t_id else "Medical Lectures"
                             c_time = str(row[3])[:19].replace("T", " ") if row[3] else "Recently Synced"
                             
-                            if f_type == "video":
-                                f_size = 184.2
-                            elif f_type in ("document", "pdf"):
-                                f_size = 14.8
-                            elif f_type in ("photo", "image"):
-                                f_size = 3.6
-                            elif f_type in ("audio", "voice"):
-                                f_size = 22.4
-                            else:
-                                f_size = 120.0
+                            f_size = None
 
                             recent_dispatched_files.append({
                                 "title": f_title,
@@ -2053,10 +2044,10 @@ class DashboardServer:
     async def _ws_telemetry_broadcast_loop(self):
         while True:
             try:
-                await asyncio.sleep(1.0)
+                await asyncio.sleep(2.5)
                 if self.ws_telemetry_clients:
                     payload = await asyncio.to_thread(self._build_status_dict)
-                    msg = json.dumps(payload)
+                    msg = orjson.dumps(payload).decode("utf-8") if HAS_ORJSON else json.dumps(payload)
                     dead = []
                     for ws in list(self.ws_telemetry_clients):
                         try:

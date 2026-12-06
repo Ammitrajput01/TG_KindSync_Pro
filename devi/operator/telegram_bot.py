@@ -2581,6 +2581,15 @@ class DeviTelegramBot:
             async with session.post(url, json=payload, timeout=10) as resp:
                 if resp.status == 200:
                     return True
+                if resp.status == 429:
+                    try:
+                        rj = await resp.json()
+                        wait_s = min(float(rj.get("parameters", {}).get("retry_after", 3)) + 0.5, 30.0)
+                    except Exception:
+                        wait_s = 3.0
+                    await asyncio.sleep(wait_s)
+                    async with session.post(url, json=payload, timeout=10) as r_retry:
+                        return r_retry.status == 200
                 err_text = await resp.text()
                 if "message is not modified" in err_text.lower():
                     return True
@@ -2716,12 +2725,16 @@ class DeviTelegramBot:
             if thumb_bytes_or_path:
                 if isinstance(thumb_bytes_or_path, (str, Path)) and os.path.isfile(thumb_bytes_or_path):
                     t_handle = open(thumb_bytes_or_path, "rb")
-                    data.add_field("thumb", t_handle, filename="thumb.jpg", content_type="image/jpeg")
+                    data.add_field("thumbnail", t_handle, filename="thumb.jpg", content_type="image/jpeg")
                 elif isinstance(thumb_bytes_or_path, bytes):
-                    data.add_field("thumb", thumb_bytes_or_path, filename="thumb.jpg", content_type="image/jpeg")
+                    data.add_field("thumbnail", thumb_bytes_or_path, filename="thumb.jpg", content_type="image/jpeg")
 
             async with session.post(url, data=data, timeout=300) as resp:
-                return resp.status == 200
+                if resp.status == 200:
+                    return True
+                err_txt = await resp.text()
+                logger.warning("sendVideo failed (%s) in %s: %s", resp.status, chat_id, err_txt[:300])
+                return False
         except Exception as e:
             logger.warning(f"Failed to send video to {chat_id}: {e}")
             return False
@@ -2773,12 +2786,16 @@ class DeviTelegramBot:
             if thumb_bytes_or_path:
                 if isinstance(thumb_bytes_or_path, (str, Path)) and os.path.isfile(thumb_bytes_or_path):
                     t_handle = open(thumb_bytes_or_path, "rb")
-                    data.add_field("thumb", t_handle, filename="thumb.jpg", content_type="image/jpeg")
+                    data.add_field("thumbnail", t_handle, filename="thumb.jpg", content_type="image/jpeg")
                 elif isinstance(thumb_bytes_or_path, bytes):
-                    data.add_field("thumb", thumb_bytes_or_path, filename="thumb.jpg", content_type="image/jpeg")
+                    data.add_field("thumbnail", thumb_bytes_or_path, filename="thumb.jpg", content_type="image/jpeg")
 
             async with session.post(url, data=data, timeout=300) as resp:
-                return resp.status == 200
+                if resp.status == 200:
+                    return True
+                err_txt = await resp.text()
+                logger.warning("sendAudio failed (%s) in %s: %s", resp.status, chat_id, err_txt[:300])
+                return False
         except Exception as e:
             logger.warning(f"Failed to send audio to {chat_id}: {e}")
             return False
@@ -5602,7 +5619,7 @@ class DeviTelegramBot:
                 await self._handle_admin_command(session, chat_id, admin_id, "/scan", message=msg_obj)
             elif action == "engine_refresh":
                 await self._handle_admin_command(session, chat_id, admin_id, "/engine", message=msg_obj)
-            elif action in ("vps", "vps_refresh", "vps_status"):
+            elif action in ("vps", "vps_refresh", "vps_status", "telemetry"):
                 await self._handle_admin_command(session, chat_id, admin_id, "/vps", message=msg_obj)
             elif action in ("vps_live", "vps_live_refresh"):
                 await self._handle_admin_command(session, chat_id, admin_id, "/live", message=msg_obj)
@@ -5610,8 +5627,10 @@ class DeviTelegramBot:
                 await self._handle_admin_command(session, chat_id, admin_id, "/vpsflush", message=msg_obj)
             elif action == "polyglot_status":
                 await self._handle_admin_command(session, chat_id, admin_id, "/polyglot", message=msg_obj)
-            elif action in ("engine_backup", "quick_backup"):
+            elif action in ("engine_backup", "quick_backup", "backup"):
                 await self._handle_admin_command(session, chat_id, admin_id, "/backup", message=msg_obj)
+            elif action == "topics":
+                await self._handle_admin_command(session, chat_id, admin_id, "/topics", message=msg_obj)
             elif action == "engine_scan":
                 await self._handle_admin_command(session, chat_id, admin_id, "/scan", message=msg_obj)
             elif action == "engine_clean":
@@ -5635,7 +5654,7 @@ class DeviTelegramBot:
                 await self._send_message(session, chat_id, guide, message_thread_id=thread_id)
             elif action == "manual":
                 await self._handle_admin_command(session, chat_id, admin_id, "/fullhelp", message=msg_obj)
-            elif action in ("link_account", "connect"):
+            elif action in ("link_account", "connect", "connect_init"):
                 await session.post(f"https://api.telegram.org/bot{self.token}/answerCallbackQuery", json={"callback_query_id": cb_id, "text": "Opening Account Connect flow..."})
                 await self._handle_admin_command(session, chat_id, admin_id, "/connect", message=msg_obj)
             elif action == "connect_consent_yes":
@@ -5998,6 +6017,18 @@ class DeviTelegramBot:
                 await session.post(f"https://api.telegram.org/bot{self.token}/answerCallbackQuery", json={"callback_query_id": cb_id, "text": "Processed ✨"})
             return
 
+        if data in ("calc_gfr", "calc_gcs", "calc_wells", "calc_pedia"):
+            cmd_map = {
+                "calc_gfr": "/gfr",
+                "calc_gcs": "/gcs",
+                "calc_wells": "/wells",
+                "calc_pedia": "/pedia",
+            }
+            with suppress(Exception):
+                await session.post(f"https://api.telegram.org/bot{self.token}/answerCallbackQuery", json={"callback_query_id": cb_id, "text": f"Opening {cmd_map[data]}..."})
+            await self._handle_admin_command(session, chat_id, admin_id, cmd_map[data], message=cb_msg)
+            return
+
         if not self.is_admin(admin_id):
             await session.post(f"https://api.telegram.org/bot{self.token}/answerCallbackQuery", json={"callback_query_id": cb_id, "text": "Unauthorized"})
             return
@@ -6182,7 +6213,11 @@ class DeviTelegramBot:
         elif data.startswith("inbox_open_"):
             u_id = int(data.replace("inbox_open_", "").strip())
             tk = self._get_student_ticket(u_id)
-            doss = self._get_user_dossier(u_id)
+            try:
+                from devi.operator.osint_resolver import resolve_from_local_db
+                doss = await asyncio.to_thread(resolve_from_local_db, str(u_id)) or {}
+            except Exception:
+                doss = {}
             await session.post(f"https://api.telegram.org/bot{self.token}/answerCallbackQuery", json={"callback_query_id": cb_id, "text": f"Student ID: {u_id}"})
             st_card = (
                 f"👨‍🎓 <b>Student Ticket Details</b> 🩺\n"
@@ -7382,8 +7417,8 @@ class DeviTelegramBot:
                 if cmd_cleanup_delay > 0:
                     self.create_tracked_task(self._auto_delete_message(session, chat_id, msg_id, cmd_cleanup_delay))
 
-            # Strip any bot username mention (e.g. /mainindex@KindDoc_bot or /mainindex@KindDoctor4u_bot -> /mainindex)
-            clean_text = re.sub(r'@[a-zA-Z0-9_]+', '', text).strip()
+            # Strip @botname mention ONLY from the leading command token (preserve @username arguments!)
+            clean_text = re.sub(r'^(/[a-zA-Z0-9_]+)@[a-zA-Z0-9_]+', r'\1', text.strip()).strip()
             first_word = clean_text.split()[0].lower().split("@")[0] if clean_text else ""
 
             # Support natural words without slash in topics: upload, download, ytdl, playlist
@@ -7614,7 +7649,7 @@ class DeviTelegramBot:
             await self._send_message(session, chat_id, add_guide)
 
         # Check if message matches any Command or Custom Command (with or without /)
-        clean_prompt = re.sub(r'@[a-zA-Z0-9_]+', '', text).strip()
+        clean_prompt = re.sub(r'^(/[a-zA-Z0-9_]+)@[a-zA-Z0-9_]+', r'\1', text.strip()).strip()
         cmd_first = clean_prompt.split()[0].lower().split("@")[0] if clean_prompt else ""
         if not cmd_first.startswith("/"):
             if f"/{cmd_first}" in STUDENT_ALLOWED_COMMANDS or cmd_first in ("index", "mainindex", "topics", "help", "menu", "stats", "scan", "manual", "find"):
@@ -7787,15 +7822,21 @@ class DeviTelegramBot:
     ):
         """Asynchronous worker for downloading and uploading media into target chat & forum topic."""
         target_upload_chat = dest_chat_id or chat_id
-        active_topic_id = thread_id if target_upload_chat == chat_id else None
+        # Treat General chat (thread_id=1 or None) as None so playlists/custom topics can auto-create a topic
+        active_topic_id = (thread_id if (thread_id and int(thread_id) > 1) else None) if target_upload_chat == chat_id else None
         if not active_topic_id and custom_topic_name:
             try:
                 from devi.operator.deep_cloner import get_or_create_target_topic
                 from devi.operator.session_vault import get_vault_client_for_target
                 user_cli, _ = await get_vault_client_for_target(user_id)
-                active_topic_id = await get_or_create_target_topic(
-                    self.token, user_cli, target_upload_chat, custom_topic_name
-                )
+                try:
+                    active_topic_id = await get_or_create_target_topic(
+                        self.token, user_cli, target_upload_chat, custom_topic_name
+                    )
+                finally:
+                    if user_cli:
+                        with suppress(Exception):
+                            await user_cli.disconnect()
             except Exception as te:
                 logger.warning(f"Could not auto-create/resolve topic '{custom_topic_name}': {te}")
 
@@ -7873,58 +7914,81 @@ class DeviTelegramBot:
 
             # 3. Handle Playlist
             if info.get("is_playlist") or is_playlist_cmd:
-                entries = sorted(info.get("entries", []), key=lambda e: int(e.get("index", 999999)))
+                entries = sorted(info.get("entries", []), key=lambda e: int(e.get("index") or 999999))
                 total_items = len(entries)
-                pl_title = custom_topic_name or info.get("title", "Lecture Series")
+                pl_title = (custom_topic_name or info.get("title") or "Lecture Series").strip()
+
+                # Auto-create a Forum Topic in General chat if in a group and not already inside a specific topic
+                if not active_topic_id and int(target_upload_chat) < 0:
+                    try:
+                        from devi.operator.deep_cloner import get_or_create_target_topic
+                        from devi.operator.session_vault import get_vault_client_for_target
+                        _t_cli, _ = await get_vault_client_for_target(user_id)
+                        try:
+                            active_topic_id = await get_or_create_target_topic(
+                                self.token, _t_cli, target_upload_chat, pl_title[:120]
+                            )
+                        finally:
+                            if _t_cli:
+                                with suppress(Exception):
+                                    await _t_cli.disconnect()
+                    except Exception as pte:
+                        logger.warning(f"Playlist auto-topic creation skipped: {pte}")
 
                 if status_msg_id:
                     await self._edit_message(
                         session, chat_id, status_msg_id,
                         f"📥 <b>Playlist Detected ({total_items} Lectures)</b>\n"
                         f"📚 <b>Series:</b> <b>{html.escape(pl_title)}</b>\n"
-                        f"⏱️ <b>Total Runtime:</b> <code>{info.get('total_duration_str')}</code>\n"
-                        f"🚀 <i>Processing sequential uploads (1 → {total_items}) to target topic...</i>"
+                        f"⏱️ <b>Total Runtime:</b> <code>{info.get('total_duration_str') or 'N/A'}</code>\n"
+                        f"🚀 <i>Downloading &amp; uploading 1-by-1 (0 disk bloat)...</i>"
                     )
 
                 success_count = 0
-                for item in entries:
-                    item_url = item.get("url")
-                    item_idx = item.get("index", 1)
-                    item_title = item.get("title", f"Lecture {item_idx}")
+                pl_user_cli = None
+                try:
+                    for item in entries:
+                        item_url = item.get("url")
+                        item_idx = item.get("index") or (success_count + 1)
+                        item_title = item.get("title") or f"Lecture {item_idx}"
+                        v_path = None
+                        t_path = None
+                        try:
+                            dl_res = await media_engine.download_single_media(item_url, quality=quality)
+                            v_path = dl_res["file_path"]
+                            t_path = dl_res.get("thumb_path")
+                            v_dur = dl_res.get("duration_sec")
+                            real_title = dl_res.get("title") or item_title
+                            real_author = dl_res.get("uploader") or info.get("uploader") or "Kind Doctor Faculty"
+                            cap = format_media_caption(
+                                real_title, dl_res.get("duration_str", "N/A"),
+                                real_author, index=item_idx, total=total_items
+                            )
+                            v_size = dl_res.get("filesize", 0)
+                            is_audio = Path(v_path).suffix.lower() in (".mp3", ".m4a", ".aac", ".wav", ".opus", ".ogg")
+                            item_sent = False
 
-                    try:
-                        dl_res = await media_engine.download_single_media(item_url, quality=quality)
-                        v_path = dl_res["file_path"]
-                        t_path = dl_res.get("thumb_path")
-                        v_dur = dl_res.get("duration_sec")
-                        cap = format_media_caption(
-                            item_title, dl_res.get("duration_str", "N/A"),
-                            dl_res.get("uploader", "Faculty"),
-                            index=item_idx, total=total_items
-                        )
-                        v_size = dl_res.get("filesize", 0)
-                        is_audio = Path(v_path).suffix.lower() in (".mp3", ".m4a", ".aac", ".wav", ".opus", ".ogg")
-
-                        if v_size <= 48 * 1024 * 1024:
-                            if is_audio:
-                                await self._send_audio(
-                                    session, target_upload_chat, v_path, filename=Path(v_path).name,
-                                    caption=cap, duration=v_dur, performer=dl_res.get("uploader"),
-                                    title=item_title, thumb_bytes_or_path=t_path,
-                                    message_thread_id=active_topic_id
-                                )
+                            if v_size <= 45 * 1024 * 1024:
+                                if is_audio:
+                                    item_sent = await self._send_audio(
+                                        session, target_upload_chat, v_path, filename=Path(v_path).name,
+                                        caption=cap, duration=v_dur, performer=real_author,
+                                        title=real_title, thumb_bytes_or_path=t_path,
+                                        message_thread_id=active_topic_id
+                                    )
+                                else:
+                                    item_sent = await self._send_video(
+                                        session, target_upload_chat, v_path, filename=Path(v_path).name,
+                                        caption=cap, duration=v_dur, thumb_bytes_or_path=t_path,
+                                        message_thread_id=active_topic_id
+                                    )
                             else:
-                                await self._send_video(
-                                    session, target_upload_chat, v_path, filename=Path(v_path).name,
-                                    caption=cap, duration=v_dur, thumb_bytes_or_path=t_path,
-                                    message_thread_id=active_topic_id
-                                )
-                        else:
-                            from devi.operator.session_vault import get_vault_client_for_target
-                            from telethon.tl.types import DocumentAttributeVideo, DocumentAttributeFilename
-                            user_cli, _ = await get_vault_client_for_target(user_id)
-                            if user_cli:
-                                try:
+                                from devi.operator.session_vault import get_vault_client_for_target
+                                from fast_transfer import fast_upload
+                                from telethon.tl.types import DocumentAttributeVideo, DocumentAttributeFilename
+                                if pl_user_cli is None:
+                                    pl_user_cli, _ = await get_vault_client_for_target(user_id)
+                                if pl_user_cli:
                                     attrs = [DocumentAttributeFilename(file_name=Path(v_path).name)]
                                     if not is_audio:
                                         attrs.insert(0, DocumentAttributeVideo(
@@ -7933,19 +7997,26 @@ class DeviTelegramBot:
                                             h=int(dl_res.get("height") or 720),
                                             supports_streaming=True,
                                         ))
-                                    await user_cli.send_file(
-                                        target_upload_chat, v_path, caption=cap, thumb=t_path,
+                                    uploaded_handle = await fast_upload(
+                                        pl_user_cli, v_path, file_name=Path(v_path).name, max_connections=6
+                                    )
+                                    await pl_user_cli.send_file(
+                                        target_upload_chat, uploaded_handle, caption=cap, thumb=t_path,
                                         attributes=attrs, reply_to=active_topic_id,
                                         supports_streaming=not is_audio, parse_mode="html",
                                     )
-                                finally:
-                                    with suppress(Exception):
-                                        await user_cli.disconnect()
-                        cleanup_files(v_path, t_path)
-                        success_count += 1
-                        await asyncio.sleep(1.5)
-                    except Exception as ie:
-                        logger.warning(f"Error processing playlist item {item_title}: {ie}")
+                                    item_sent = True
+                            if item_sent:
+                                success_count += 1
+                            await asyncio.sleep(1.5)
+                        except Exception as ie:
+                            logger.warning(f"Error processing playlist item {item_title}: {ie}")
+                        finally:
+                            cleanup_files(v_path, t_path)
+                finally:
+                    if pl_user_cli:
+                        with suppress(Exception):
+                            await pl_user_cli.disconnect()
 
                 if status_msg_id:
                     if target_upload_chat != chat_id:
@@ -7970,61 +8041,83 @@ class DeviTelegramBot:
             if status_msg_id:
                 await self._edit_message(
                     session, chat_id, status_msg_id,
-                    f"⬇️ <b>Downloading:</b> <b>{v_title[:60]}</b>\n"
+                    f"⬇️ <b>Downloading:</b> <b>{html.escape(v_title[:60])}</b>\n"
                     f"⏱️ <b>Duration:</b> <code>{v_dur_str}</code> | 🎯 <b>Quality:</b> <code>{(quality or 'Best').upper()}</code>\n"
                     f"⏳ <i>Streaming to local cache via Kind Doctor Media Engine...</i>"
                 )
 
-            dl_res = await media_engine.download_single_media(url, quality=quality)
-            v_path = dl_res["file_path"]
-            t_path = dl_res.get("thumb_path")
-            v_dur = dl_res.get("duration_sec")
-            v_size = dl_res.get("filesize", 0)
-            is_audio = Path(v_path).suffix.lower() in (".mp3", ".m4a", ".aac", ".wav", ".opus", ".ogg")
+            v_path = None
+            t_path = None
+            sent = False
+            try:
+                dl_res = await media_engine.download_single_media(url, quality=quality)
+                v_path = dl_res["file_path"]
+                t_path = dl_res.get("thumb_path")
+                v_dur = dl_res.get("duration_sec")
+                v_size = dl_res.get("filesize", 0)
+                is_audio = Path(v_path).suffix.lower() in (".mp3", ".m4a", ".aac", ".wav", ".opus", ".ogg")
+                real_title = dl_res.get("title") or v_title
+                real_author = dl_res.get("uploader") or v_author
 
-            cap = format_media_caption(
-                dl_res.get("title", v_title),
-                dl_res.get("duration_str", v_dur_str),
-                dl_res.get("uploader", v_author)
-            )
-
-            if status_msg_id:
-                await self._edit_message(
-                    session, chat_id, status_msg_id,
-                    f"⬆️ <b>Uploading to Topic...</b>\n"
-                    f"📦 <b>Size:</b> <code>{dl_res.get('filesize_str')}</code> | ⚡ <b>{'Audio (MP3)' if is_audio else 'HD Video'}</b>"
+                cap = format_media_caption(
+                    real_title,
+                    dl_res.get("duration_str", v_dur_str),
+                    real_author
                 )
 
-            sent = False
-            if v_size <= 48 * 1024 * 1024:
-                if is_audio:
-                    sent = await self._send_audio(
-                        session, target_upload_chat, v_path, filename=Path(v_path).name,
-                        caption=cap, duration=v_dur, performer=dl_res.get("uploader", v_author),
-                        title=dl_res.get("title", v_title), thumb_bytes_or_path=t_path,
-                        message_thread_id=active_topic_id
+                if status_msg_id:
+                    await self._edit_message(
+                        session, chat_id, status_msg_id,
+                        f"⬆️ <b>Uploading to Topic...</b>\n"
+                        f"📦 <b>Size:</b> <code>{dl_res.get('filesize_str')}</code> | ⚡ <b>{'Audio (MP3)' if is_audio else 'HD Video'}</b>"
                     )
-                else:
-                    sent = await self._send_video(
-                        session, target_upload_chat, v_path, filename=Path(v_path).name,
-                        caption=cap, duration=v_dur, thumb_bytes_or_path=t_path,
-                        message_thread_id=active_topic_id
-                    )
-            else:
-                from devi.operator.session_vault import get_vault_client_for_target
-                user_cli, _ = await get_vault_client_for_target(user_id)
-                if user_cli:
-                    await user_cli.send_file(
-                        target_upload_chat, v_path, caption=cap, thumb=t_path,
-                        reply_to=active_topic_id, supports_streaming=not is_audio,
-                        parse_mode="html"
-                    )
-                    sent = True
 
-            cleanup_files(v_path, t_path)
+                if v_size <= 45 * 1024 * 1024:
+                    if is_audio:
+                        sent = await self._send_audio(
+                            session, target_upload_chat, v_path, filename=Path(v_path).name,
+                            caption=cap, duration=v_dur, performer=real_author,
+                            title=real_title, thumb_bytes_or_path=t_path,
+                            message_thread_id=active_topic_id
+                        )
+                    else:
+                        sent = await self._send_video(
+                            session, target_upload_chat, v_path, filename=Path(v_path).name,
+                            caption=cap, duration=v_dur, thumb_bytes_or_path=t_path,
+                            message_thread_id=active_topic_id
+                        )
+                else:
+                    from devi.operator.session_vault import get_vault_client_for_target
+                    from fast_transfer import fast_upload
+                    from telethon.tl.types import DocumentAttributeVideo, DocumentAttributeFilename
+                    user_cli, _ = await get_vault_client_for_target(user_id)
+                    if user_cli:
+                        try:
+                            attrs = [DocumentAttributeFilename(file_name=Path(v_path).name)]
+                            if not is_audio:
+                                attrs.insert(0, DocumentAttributeVideo(
+                                    duration=int(v_dur or 0),
+                                    w=int(dl_res.get("width") or 1280),
+                                    h=int(dl_res.get("height") or 720),
+                                    supports_streaming=True,
+                                ))
+                            uploaded_handle = await fast_upload(
+                                user_cli, v_path, file_name=Path(v_path).name, max_connections=6
+                            )
+                            await user_cli.send_file(
+                                target_upload_chat, uploaded_handle, caption=cap, thumb=t_path,
+                                attributes=attrs, reply_to=active_topic_id,
+                                supports_streaming=not is_audio, parse_mode="html"
+                            )
+                            sent = True
+                        finally:
+                            with suppress(Exception):
+                                await user_cli.disconnect()
+            finally:
+                cleanup_files(v_path, t_path)
 
             if status_msg_id:
-                if target_upload_chat != chat_id:
+                if target_upload_chat != chat_id and sent:
                     await self._edit_message(
                         session, chat_id, status_msg_id,
                         f"✅ <b>Successfully uploaded:</b> <b>{html.escape(v_title[:60])}</b>\n"
@@ -8035,7 +8128,8 @@ class DeviTelegramBot:
                 else:
                     await self._edit_message(
                         session, chat_id, status_msg_id,
-                        f"⚠️ <b>Upload finished for {v_title[:50]}</b>"
+                        f"❌ <b>Upload failed for:</b> <b>{html.escape(v_title[:50])}</b>\n"
+                        f"<i>Check bot/session permissions or file size limit.</i>"
                     )
 
         except Exception as e:
@@ -8064,7 +8158,7 @@ class DeviTelegramBot:
 
         # Strict Security Barrier: Non-admins cannot execute sensitive admin commands
         is_chat_adm = self.is_admin(admin_id)
-        if not is_chat_adm and (int(admin_id) == 1087968824 or (message and message.get("sender_chat"))):
+        if not is_chat_adm and (int(admin_id) == 1087968824 or int(chat_id) < 0 or (message and message.get("sender_chat"))):
             is_chat_adm = await self.is_admin_for_chat(session, chat_id, admin_id, message=message)
         if not is_chat_adm and cmd not in STUDENT_ALLOWED_COMMANDS:
             logger.warning(f"Unauthorized command '{cmd}' blocked for non-admin {admin_id} in {chat_id}")
@@ -8075,7 +8169,7 @@ class DeviTelegramBot:
             handler = self.command_router.dispatch(cmd)
             if handler:
                 res = await handler(self, session, chat_id, admin_id, text, message, parts)
-                if res is not None or cmd not in ("/calc", "/dose", "/formula", "/score"):
+                if res is not None:
                     return
 
         if cmd == "/help" and len(parts) > 1:
@@ -8784,8 +8878,6 @@ class DeviTelegramBot:
             await self._send_message(session, chat_id, card_text, reply_markup=kb, parse_mode="HTML", message_thread_id=thread_id)
 
         elif cmd in ("/calchelp", "/clinicalhelp", "/scorehelp"):
-            card_text, kb = self._build_interactive_help_card("calc", is_admin=self.is_admin(admin_id))
-        elif cmd in ("/osinthelp", "/radarhelp", "/forensichelp"):
             card_text, kb = self._build_interactive_help_card("osint", is_admin=self.is_admin(admin_id))
             await self._send_message(session, chat_id, card_text, reply_markup=kb, parse_mode="HTML", message_thread_id=thread_id)
 

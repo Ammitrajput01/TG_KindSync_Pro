@@ -805,7 +805,7 @@
                 const ledProgBar = document.getElementById('ledger-progress-bar');
                 if (ledProgBar) ledProgBar.style.width = Math.min(100, Math.max(0, parseFloat(progPct) || 0)) + '%';
                 const ledEta = document.getElementById('ledger-eta-val');
-                if (ledEta) ledEta.textContent = d.batch_eta || (curSpeed > 0 ? '12h 45m' : 'Standby (Ready to stream)');
+                if (ledEta) ledEta.textContent = d.batch_eta || (curSpeed > 0 ? 'Calculating...' : 'Standby (Ready to stream)');
                 const ledFinish = document.getElementById('ledger-finish-time');
                 if (ledFinish) ledFinish.textContent = d.est_finish_time || '--:--';
 
@@ -3559,7 +3559,11 @@
 
                 telemetryWs.onclose = () => {
                     if (telemetryPingTimer) { clearInterval(telemetryPingTimer); telemetryPingTimer = null; }
-                    setTimeout(initTelemetryWebSocket, 3000);
+                    const syncBadge = document.getElementById('ledger-sync-badge');
+                    if (syncBadge) {
+                        syncBadge.textContent = '○ WS RECONNECTING...';
+                    }
+                    setTimeout(initTelemetryWebSocket, 5000);
                 };
 
                 telemetryWs.onerror = () => {
@@ -3625,12 +3629,19 @@
                 const wsUrl = `${proto}//${window.location.host}/ws/terminal_logs${tok ? '?token=' + encodeURIComponent(tok) : ''}`;
                 terminalWs = new WebSocket(wsUrl);
 
+                let terminalPingTimer = null;
                 terminalWs.onopen = () => {
                     const pill = document.getElementById('terminal-status-pill');
                     if (pill) {
                         pill.textContent = '● STREAM CONNECTED';
                         pill.className = 'pill pill-success';
                     }
+                    if (terminalPingTimer) clearInterval(terminalPingTimer);
+                    terminalPingTimer = setInterval(() => {
+                        if (terminalWs && terminalWs.readyState === WebSocket.OPEN) {
+                            terminalWs.send('ping');
+                        }
+                    }, 15000);
                 };
 
                 terminalWs.onmessage = (event) => {
@@ -3650,12 +3661,13 @@
                 };
 
                 terminalWs.onclose = () => {
+                    if (terminalPingTimer) { clearInterval(terminalPingTimer); terminalPingTimer = null; }
                     const pill = document.getElementById('terminal-status-pill');
                     if (pill) {
                         pill.textContent = '○ DISCONNECTED (RECONNECTING...)';
                         pill.className = 'pill pill-neutral';
                     }
-                    setTimeout(initTerminalStream, 3000);
+                    setTimeout(initTerminalStream, 5000);
                 };
             } catch(e) {
                 console.warn("Terminal stream init error:", e);
@@ -4013,7 +4025,8 @@
 
         function handleQuickExportSnapshot() {
             showToast("Generating timestamped SQLite snapshot...", "info");
-            window.location.href = '/api/backup/export';
+            const tok = localStorage.getItem('ks_session_token') || '';
+            window.location.href = '/api/backup/export' + (tok ? ('?token=' + encodeURIComponent(tok)) : '');
         }
 
         // =====================================================================
@@ -4028,9 +4041,6 @@
                     if (tg.requestFullscreen) {
                         tg.requestFullscreen();
                     }
-                    if (tg.themeParams && tg.themeParams.bg_color) {
-                        document.documentElement.style.setProperty('--bg-main', tg.themeParams.bg_color);
-                    }
                     if (tg.initDataUnsafe && tg.initDataUnsafe.user) {
                         const tgUser = tg.initDataUnsafe.user;
                         console.log("[TMA] Detected Telegram User:", tgUser);
@@ -4040,11 +4050,16 @@
                             body: JSON.stringify({ initData: tg.initData, user: tgUser })
                         }).then(r => r.json()).then(res => {
                             if (res.success && res.session) {
-                                sessionToken = res.session.token;
-                                localStorage.setItem("ks_session_token", sessionToken);
+                                const tok = res.session.token;
+                                localStorage.setItem("ks_session_token", tok);
                                 localStorage.setItem("tg_auth_user", JSON.stringify(res.session));
+                                currentUser = res.session;
+                                const gate = document.getElementById('auth-login-gate');
+                                if (gate) gate.style.display = 'none';
                                 if (tg.HapticFeedback) tg.HapticFeedback.notificationOccurred("success");
                                 showToast("✨ Telegram Mini App: Biometric Auto-Auth Verified!", "success");
+                                updateStatus();
+                                initTelemetryWebSocket();
                             }
                         }).catch(e => console.warn("[TMA] Auth error:", e));
                     }
@@ -4503,7 +4518,11 @@
             loadEmbeddedRoutes();
             loadStripWordsWeb();
             initClinicalStudio();
-            setInterval(updateStatus, 1500);
+            setInterval(() => {
+                if (!telemetryWs || telemetryWs.readyState !== WebSocket.OPEN) {
+                    updateStatus();
+                }
+            }, 2500);
             setInterval(() => {
                 if (currentView === 'topics') {
                     loadTopicsBreakdown(selectedTopicChatId);

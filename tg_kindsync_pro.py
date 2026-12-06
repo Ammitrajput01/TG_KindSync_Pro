@@ -1505,7 +1505,7 @@ class StateManager:
         
         async with self.db.execute("""
             SELECT source_chat, msg_id, target_chat, target_topic
-            FROM forwarded ORDER BY completed_at DESC LIMIT 50000
+            FROM forwarded ORDER BY completed_at DESC LIMIT 20000
         """) as cursor:
             async for row in cursor:
                 self.ram_cache.add(self._key(*row))
@@ -1650,23 +1650,26 @@ class StateManager:
                 continue
             while len(batch) < 100 and not self.write_queue.empty():
                 batch.append(self.write_queue.get_nowait())
-            try:
-                async with self.db_lock:
-                    await self.db.executemany(
-                        """INSERT OR IGNORE INTO forwarded
-                           (source_chat,msg_id,target_chat,target_topic,completed_at)
-                           VALUES (?,?,?,?,?)""",
-                        [(k[0], k[1], k[2], k[3], time.time()) for k in batch],
-                    )
-                    await self.db.commit()
-                for _ in batch:
-                    self.write_queue.task_done()
-            except Exception as e:
-                logger.error("State sync error: %s", e)
-                for item in batch:
-                    await self.write_queue.put(item)
-                    self.write_queue.task_done()
-                await asyncio.sleep(1.0)
+            inserted = False
+            for _retry in range(3):
+                try:
+                    async with self.db_lock:
+                        await self.db.executemany(
+                            """INSERT OR IGNORE INTO forwarded
+                               (source_chat,msg_id,target_chat,target_topic,completed_at)
+                               VALUES (?,?,?,?,?)""",
+                            [(k[0], k[1], k[2], k[3], time.time()) for k in batch],
+                        )
+                        await self.db.commit()
+                    inserted = True
+                    break
+                except Exception as e:
+                    logger.error("State sync retry %d/3 error: %s", _retry + 1, e)
+                    await asyncio.sleep(1.0 * (_retry + 1))
+            if not inserted:
+                logger.error("State sync dropped batch of %d items after 3 retries.", len(batch))
+            for _ in batch:
+                self.write_queue.task_done()
 
     async def persist_watermarks(self):
         if not self.db: return
@@ -2608,7 +2611,14 @@ class AdaptiveSpeedCruiseControl:
     - Flood Protection: Responds adaptively to FloodWait while keeping maximum pipe throughput open.
     - Smooth Auto-Ramp: Continuously accelerates to max concurrency across all connection types.
     """
-    def __init__(self, min_concurrency: int = 16, max_concurrency: int = 48, start_concurrency: int = 36):
+    def __init__(self, min_concurrency: int = None, max_concurrency: int = None, start_concurrency: int = None):
+        _cpus = os.cpu_count() or 2
+        if min_concurrency is None:
+            min_concurrency = 8 if _cpus <= 2 else 12
+        if max_concurrency is None:
+            max_concurrency = 20 if _cpus <= 2 else 32
+        if start_concurrency is None:
+            start_concurrency = 12 if _cpus <= 2 else 20
         self.min_concurrency = min_concurrency
         self.max_concurrency = max_concurrency
         self.current_concurrency = start_concurrency
@@ -2710,6 +2720,7 @@ class RPCGuard:
 
     async def execute_chunk(self, func, timeout: float = 120.0, client=None):
         client = client or self.session_mgr.get_client()
+        await self.budgeter.pace()
         self.metrics["api_calls"] += 1
         return await with_retry_call(client, lambda c: asyncio.wait_for(func(c), timeout=timeout))
 
@@ -3253,7 +3264,14 @@ class MemoryStreamer:
                     # STRICT MEMORY BACKPRESSURE: Max 4 chunks (2MB) in RAM
                     while len(buffer) >= 4 * UP_CHUNK_SIZE:
                         if uploader:
-                            await asyncio.sleep(0.02)
+                            payload = bytes(buffer[:UP_CHUNK_SIZE])
+                            del buffer[:UP_CHUNK_SIZE]
+                            await uploader.upload_part(payload)
+                            part_idx += 1
+                            uploaded_bytes += len(payload)
+                            self.metrics["bytes_uploaded"] += len(payload)
+                            if self.ui_callback:
+                                self.ui_callback(name, min(size, uploaded_bytes), size)
                         else:
                             await drain_one(in_flight, task_sizes)
                         if stop_event.is_set(): raise asyncio.CancelledError()
@@ -3317,7 +3335,8 @@ class MemoryStreamer:
                         await drain_one(in_flight, task_sizes)
 
                 buffer.clear()
-                clean_memory_after_transfer()
+                if size >= 20 * 1024 * 1024:
+                    clean_memory_after_transfer()
                 if is_big:
                     return InputFileBig(id=file_id, parts=part_idx, name=name)
                 return InputFile(id=file_id, parts=part_idx, name=name, md5_checksum="")
@@ -3365,7 +3384,15 @@ class MemoryStreamer:
                         except Exception:
                             pass
                 elif is_transient and attempt < max_file_ref_retries - 1:
-                    wait_s = min(int(getattr(e, "seconds", 0) or 0) + 1, 60) if isinstance(e, FloodWaitError) else min(4.0 * (2 ** attempt), 20.0)
+                    if isinstance(e, FloodWaitError):
+                        fw_sec = int(getattr(e, "seconds", 0) or 0)
+                        GLOBAL_CRUISE_CONTROLLER.apply_brake(reason=f"Stream FloodWait ({fw_sec}s)", severity=0.7)
+                        GLOBAL_RATE_BUDGETER.record_flood_wait(fw_sec)
+                        if fw_sec > 600:
+                            raise e
+                        wait_s = fw_sec + 2
+                    else:
+                        wait_s = min(4.0 * (2 ** attempt), 20.0)
                     logger.warning(f"Stream attempt {attempt + 1}/{max_file_ref_retries} hit transient error ({type(e).__name__}: {str(e)[:80]}), retrying cleanly in {wait_s:.1f}s...")
                     await asyncio.sleep(wait_s)
                     continue
@@ -3513,7 +3540,6 @@ def smart_clean_and_deduplicate_caption(raw_text: str, custom_header: str = "", 
     return "\n".join(cleaned_lines).strip()
 
 def customize_caption(caption, for_media=False, batch_name=""):
-    load_dotenv(override=False)
     custom_header = os.getenv("CUSTOM_HEADER", "").strip().strip("'").strip('"')
     custom_footer = os.getenv("CUSTOM_FOOTER", "").strip().strip("'").strip('"')
     auto_hashtags_enabled = os.getenv("AUTO_HASHTAGS", "false").strip().lower() in ("true", "1", "yes")
@@ -4007,18 +4033,29 @@ class PipelineProcessor:
             self.log(f"[yellow]⚠️ Topic Welcome Card Skip:[/] {e}")
 
     async def resolve_topic_id(self, chat_id, topic_id, client):
-        if not topic_id or str(topic_id).strip() in ("0", "None", ""): return None
+        if not topic_id or str(topic_id).strip() in ("0", "None", ""):
+            return None
+        tid = int(topic_id)
+        if tid <= 0:
+            return None
+        cache_key = (str(chat_id), tid)
+        if not hasattr(self, "verified_topics"):
+            self.verified_topics = set()
+        if cache_key in self.verified_topics or cache_key in self.topic_title_cache:
+            return tid
         try:
             res = await self.rpc.execute(
-                lambda c: c(GetForumTopicsRequest(peer=_parse_chat_id(chat_id), offset_date=None, offset_id=0, offset_topic=0, limit=500)),
+                lambda c: c(GetForumTopicsRequest(peer=_parse_chat_id(chat_id), offset_date=None, offset_id=0, offset_topic=0, limit=100)),
                 client=client, timeout=60.0
             )
-            topic_map = {t.id: t.title for t in res.topics}
-            if int(topic_id) in topic_map:
-                return int(topic_id)
-        except Exception:
-            pass
-        return int(topic_id) if int(topic_id) > 0 else None
+            for t in getattr(res, "topics", []) or []:
+                tkey = (str(chat_id), int(t.id))
+                self.topic_title_cache[tkey] = t.title
+                self.verified_topics.add(tkey)
+        except Exception as e:
+            logger.debug("resolve_topic_id fallback for %s/%s: %s", chat_id, tid, e)
+        self.verified_topics.add(cache_key)
+        return tid
 
     async def get_topic_title(self, chat_id, topic_id, client):
         if not topic_id or str(topic_id).strip() in ("0", "None", ""): return None
@@ -5808,12 +5845,16 @@ class TerminalPlatform:
                     self._current_live = None
             else:
                 _last_headless_log = 0.0
+                _last_telemetry_write = 0.0
                 while not self.stop_evt.is_set():
-                    self.update_live_metrics()
-                    with suppress(Exception):
-                        self._write_engine_telemetry()
-                    if time.monotonic() - _last_headless_log >= 60.0:
-                        _last_headless_log = time.monotonic()
+                    now_m = time.monotonic()
+                    if now_m - _last_telemetry_write >= 3.0:
+                        _last_telemetry_write = now_m
+                        self.update_live_metrics()
+                        with suppress(Exception):
+                            self._write_engine_telemetry()
+                    if now_m - _last_headless_log >= 60.0:
+                        _last_headless_log = now_m
                         print(f"[HEADLESS] Forwarded: {self.metrics.get('messages_forwarded', 0)}/{self.metrics.get('discovered', 0)} | Speed: {self.metrics.get('current_speed_mb', 0):.2f} MB/s", flush=True)
                     if not self.cfg.live_mode and scan_task.done() and self.queue.empty(): break
                     await asyncio.sleep(1.0)

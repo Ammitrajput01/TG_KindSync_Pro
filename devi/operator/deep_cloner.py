@@ -812,28 +812,47 @@ async def _safe_resolve_entity(client: TelegramClient, target):
     # 3. Final fallback attempt
     return await client.get_entity(target)
 
+_TOPIC_TITLE_CACHE: Dict[tuple, str] = {}
+_MALLOC_TRIM_FN = None
+if sys.platform.startswith("linux"):
+    with suppress(Exception):
+        import ctypes as _ctypes
+        _libc = _ctypes.CDLL("libc.so.6")
+        _MALLOC_TRIM_FN = _libc.malloc_trim
+
 async def resolve_source_topic_title(client: TelegramClient, source_chat, topic_id: int) -> str:
-    """Fetches real title of a forum topic from source group using MTProto."""
+    """Fetches real title of a forum topic from source group using MTProto (cached)."""
     if not topic_id or topic_id <= 1:
         return "General Discussion & Study Media"
+    cache_key = (str(source_chat), int(topic_id))
+    if cache_key in _TOPIC_TITLE_CACHE:
+        return _TOPIC_TITLE_CACHE[cache_key]
     try:
         src_peer = await _safe_resolve_entity(client, source_chat)
         offset_topic = 0
         offset_id = 0
         for _ in range(25):  # Check up to 2500 topics
-            res = await client(GetForumTopicsRequest(
-                peer=src_peer,
-                offset_date=None,
-                offset_id=offset_id,
-                offset_topic=offset_topic,
-                limit=100
-            ))
+            try:
+                res = await client(GetForumTopicsRequest(
+                    peer=src_peer,
+                    offset_date=None,
+                    offset_id=offset_id,
+                    offset_topic=offset_topic,
+                    limit=100
+                ))
+            except FloodWaitError as fw:
+                await asyncio.sleep(int(getattr(fw, "seconds", 0) or 0) + 2)
+                continue
             topics = getattr(res, 'topics', [])
             if not topics:
                 break
             for t in topics:
-                if getattr(t, 'id', None) == topic_id:
-                    return getattr(t, 'title', None) or f"Topic #{topic_id}"
+                tid = getattr(t, 'id', None)
+                ttitle = getattr(t, 'title', None)
+                if tid is not None and ttitle:
+                    _TOPIC_TITLE_CACHE[(str(source_chat), int(tid))] = ttitle
+            if cache_key in _TOPIC_TITLE_CACHE:
+                return _TOPIC_TITLE_CACHE[cache_key]
             if len(topics) < 100:
                 break
             last_t = topics[-1]
@@ -943,15 +962,17 @@ class DeepClonerEngine:
 
         try:
             _poll_idx = 0
-            async for msg in user_client.iter_messages(src_peer, reply_to=reply_to_filter, reverse=True):
+            _resume_job = await asyncio.to_thread(get_clone_job, job_id) if job_id else None
+            _resume_min_id = int((_resume_job or {}).get("last_msg_id") or 0)
+            async for msg in user_client.iter_messages(src_peer, reply_to=reply_to_filter, min_id=_resume_min_id, reverse=True):
                 _poll_idx += 1
                 if _poll_idx % 5 == 1:
-                    _sync_job_control_from_db(job_id)
+                    await asyncio.to_thread(_sync_job_control_from_db, job_id)
                 while _job_pause_flags.get(job_id) or _job_pause_flags.get(-1):
                     if _job_cancel_flags.get(job_id) or _job_cancel_flags.get(-1):
                         break
                     await asyncio.sleep(1.5)
-                    _sync_job_control_from_db(job_id)
+                    await asyncio.to_thread(_sync_job_control_from_db, job_id)
                 if _job_cancel_flags.get(job_id) or _job_cancel_flags.get(-1):
                     logger.info(f"🛑 Job #{job_id} cancelled by user.")
                     break
@@ -1110,7 +1131,7 @@ class DeepClonerEngine:
                                             msg,
                                             str(tmp_path),
                                             progress_callback=_make_stream_cb("⚡ ⬇️ Fast DC Download"),
-                                            max_connections=12,
+                                            max_connections=6,
                                         )
                                     except Exception as fe_dl:
                                         logger.warning("Fast download encountered %s, falling back to standard download", fe_dl)
@@ -1133,7 +1154,7 @@ class DeepClonerEngine:
                                                 str(dl_res),
                                                 file_name=safe_name,
                                                 progress_callback=_make_stream_cb("⚡ ⬆️ Fast DC Upload"),
-                                                max_connections=12,
+                                                max_connections=6,
                                             )
                                             sent_media_msg = await user_client.send_file(
                                                 tgt_peer,
@@ -1164,9 +1185,8 @@ class DeepClonerEngine:
                                     with suppress(Exception):
                                         import gc
                                         gc.collect()
-                                        if sys.platform.startswith("linux"):
-                                            import ctypes
-                                            ctypes.CDLL("libc.so.6").malloc_trim(0)
+                                        if _MALLOC_TRIM_FN is not None:
+                                            _MALLOC_TRIM_FN(0)
                         elif msg.text:
                             await user_client.send_message(
                                 tgt_peer,

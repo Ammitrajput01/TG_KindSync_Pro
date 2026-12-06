@@ -77,8 +77,8 @@ async def handle_connect(bot, session, chat_id: int, admin_id: int, text: str, m
     )
     markup = {
         "inline_keyboard": [
-            [{"text": "✅ I Agree & Continue", "callback_data": "auth_consent_agree"}],
-            [{"text": "❌ Cancel", "callback_data": "auth_cancel"}]
+            [{"text": "✅ I Agree & Continue", "callback_data": "act_connect_consent_yes"}],
+            [{"text": "❌ Cancel", "callback_data": "act_connect_consent_no"}]
         ]
     }
     await bot._send_message(session, chat_id, consent_text, reply_markup=markup, message_thread_id=thread_id)
@@ -94,7 +94,7 @@ async def handle_myaccount(bot, session, chat_id: int, admin_id: int, text: str,
         )
         markup = {
             "inline_keyboard": [
-                [{"text": "🔐 Connect Account (/connect)", "callback_data": "act_connect_init"}]
+                [{"text": "🔐 Connect Account (/connect)", "callback_data": "act_connect"}]
             ]
         }
         await bot._send_message(session, chat_id, not_conn, reply_markup=markup, message_thread_id=thread_id)

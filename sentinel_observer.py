@@ -1113,7 +1113,7 @@ async def main():
                     from devi.sentinel.telemetry_bridge import rotate_logs_and_backups
                     await asyncio.to_thread(rotate_logs_and_backups)
 
-            events = BRIDGE.poll_logs()
+            events = await asyncio.to_thread(BRIDGE.poll_logs)
             for ev in events:
                 if ev["type"] == "FLOOD_WAIT":
                     asyncio.create_task(reporter.send_report(ADVISOR.build_smart_alert(
@@ -1122,7 +1122,7 @@ async def main():
                         "Main engine auto-paced smoothly. Balanced Mode (12 workers) is optimal."
                     )))
 
-            db_stats = read_db_metrics()
+            db_stats = await asyncio.to_thread(read_db_metrics)
             STATE.db_forwarded_count = db_stats.get("total_forwarded", 0)
 
             # Check 9:00 AM IST Morning Briefing & DB Backup
@@ -1190,7 +1190,7 @@ async def main():
             if live_ctx:
                 with suppress(Exception):
                     live_ctx.update(render_observer_hud(STATE, db_stats))
-            await asyncio.sleep(2.0)
+            await asyncio.sleep(2.0 if is_interactive else 10.0)
 
     try:
         if is_interactive:
@@ -1201,7 +1201,8 @@ async def main():
     except (KeyboardInterrupt, asyncio.CancelledError):
         pass
     finally:
-        await dashboard.stop()
+        if dashboard is not None:
+            await dashboard.stop()
         await reporter.close()
 
 if __name__ == "__main__":

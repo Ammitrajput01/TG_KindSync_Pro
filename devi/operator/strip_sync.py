@@ -114,7 +114,7 @@ def get_parsed_rules_cached() -> Tuple[List[str], Dict[str, str]]:
         return [], {}
     
     mtime = ROOT_STRIP_FILE.stat().st_mtime
-    if mtime == _RULES_CACHE["mtime"] and (_RULES_CACHE["strip_words"] or _RULES_CACHE["replace_words"]):
+    if mtime == _RULES_CACHE["mtime"]:
         return _RULES_CACHE["strip_words"], _RULES_CACHE["replace_words"]
 
     strip_words = []
@@ -248,7 +248,7 @@ def delete_strip_rule(target: str, user_id: int = 0, deleted_by: int = 0) -> boo
 
     for line in raw_lines:
         line_clean = line.strip().lower()
-        if not found and (line_clean == clean_target or clean_target in line_clean):
+        if not found and line_clean == clean_target:
             found = True
             continue
         new_lines.append(line)
@@ -260,7 +260,8 @@ def delete_strip_rule(target: str, user_id: int = 0, deleted_by: int = 0) -> boo
     _sync_to_files(new_lines)
 
     with suppress(Exception):
-        with sqlite3.connect(DB_PATH, timeout=20.0) as conn:
+        from devi.memory.sqlite_factory import connect_sqlite
+        with connect_sqlite(DB_PATH, timeout=20.0) as conn:
             conn.execute("UPDATE telegram_strip_rules SET is_active = 0 WHERE LOWER(TRIM(pattern)) = ?", (clean_target,))
             conn.commit()
 
