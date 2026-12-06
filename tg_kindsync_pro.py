@@ -5112,7 +5112,7 @@ class TerminalPlatform:
         elif st and failed_cnt > 0:
             self.log(f"[bold yellow]⚠️ Topic {st} finished with {failed_cnt} failed items (in DLQ). NOT marking completed or closing.[/]")
         if (succeeded_cnt > 0 or failed_cnt > 0) and tt:
-            with suppress(Exception):
+            try:
                 from devi.operator.deep_cloner import publish_topic_summary_and_index
                 u_cli = client or (self.session_mgr.get_client() if self.session_mgr else None)
                 bot_tok = os.getenv("DEVI_TELEGRAM_BOT_TOKEN", "").strip().strip("'").strip('"')
@@ -5135,12 +5135,17 @@ class TerminalPlatform:
                     post_summary=True,
                     update_index=True,
                 )
+            except Exception as sum_err:
+                logger.warning("publish_topic_summary_and_index error for topic %s: %s", tt, sum_err)
 
     async def scanner_multiple(self):
         for idx, rule in enumerate(self.cfg.forwarding_rules):
             if self.stop_evt.is_set():
                 break
             await self._scan_rule(idx, rule)
+            # Wait for all items of the current topic rule to finish uploading & post summary before starting the next topic
+            if not self.stop_evt.is_set() and not self.queue.empty():
+                await self.queue.join()
 
     async def scanner_dlq(self):
         self.log("[cyan]Initializing DLQ Recovery Engine...[/]")

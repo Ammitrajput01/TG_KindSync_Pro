@@ -2,6 +2,16 @@
 
 This log permanently documents root causes, architectural patterns, historical bugs, and applied fixes across all systems.
 
+## 📅 Log Entry: Monday, 7 December 2026 | 12:48 AM IST
+
+### 119. Fixed Sequential Per-Topic Barrier in `scanner_multiple()` + Summary Error Logging
+* **Forensic Root Cause**:
+  - `scanner_multiple()` (`tg_kindsync_pro.py:5139-5143`) iterated through all `FORWARDING_RULES` back-to-back without awaiting `self.queue.join()`, flooding the queue with multiple topics simultaneously and preventing per-topic completion/summary cards from firing cleanly before starting the next topic.
+  - `publish_topic_summary_and_index()` was wrapped in `with suppress(Exception):`, hiding summary posting failures.
+* **Applied Fix (`tg_kindsync_pro.py`)**:
+  - Added `await self.queue.join()` after each `_scan_rule(idx, rule)` in `scanner_multiple()` so each topic uploads 100% and posts its summary card before the next topic begins.
+  - Replaced `with suppress(Exception):` around `publish_topic_summary_and_index()` with `logger.warning(...)`.
+
 ## 📅 Log Entry: Monday, 7 December 2026 | 12:42 AM IST
 
 ### 118. Fixed `BE Mine` Orphan Headings, 2GB Hardcoded Cap on Premium Accounts & `GetFileRequest` Flood/Drops
