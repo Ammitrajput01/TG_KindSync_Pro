@@ -257,16 +257,25 @@ def clean_cloned_caption(
     text = re.sub(r'https?://(?:t(?:elegram)?\.me|telegram\.dog)/(?:joinchat/|\+)[a-zA-Z0-9_-]+', '', text)
     text = re.sub(r'https?://(?:t(?:elegram)?\.me|telegram\.dog)/(?!c/|KindDoc)[a-zA-Z0-9_]{4,32}(?:/\d+)?', '', text)
 
-    # 4. Load dynamic strip_words.txt rules (processed BEFORE generic handles so multi-word @phrases match completely)
-    strip_file = ROOT_DIR / "strip_words.txt"
-    if strip_file.exists():
-        try:
-            replaces = []
-            strips = []
-            for line in strip_file.read_text(encoding="utf-8").splitlines():
+    # 4. Load unified strip rules (strip_words.txt + .env STRIP_WORDS via strip_sync)
+    try:
+        from devi.operator.strip_sync import get_parsed_rules_cached
+        strips_base, replace_map = get_parsed_rules_cached()
+        replaces = list(replace_map.items())
+        strips = list(strips_base)
+    except Exception:
+        replaces = []
+        strips = []
+        strip_file = ROOT_DIR / "strip_words.txt"
+        if strip_file.exists():
+            for line in strip_file.read_text(encoding="utf-8", errors="ignore").splitlines():
                 rule = line.strip()
-                if not rule or (rule.startswith("#") and len(rule) > 1 and not rule.startswith("#The")):
+                if not rule:
                     continue
+                if rule.startswith("#"):
+                    rem = rule.lstrip("#").strip()
+                    if not rem or rule.startswith("##") or rem.startswith("---") or rem.startswith("===") or " " in rule[:4]:
+                        continue
                 if "=>" in rule:
                     old_w, new_w = rule.split("=>", 1)
                     replaces.append((old_w.strip(), new_w.strip()))
@@ -276,6 +285,17 @@ def clean_cloned_caption(
                 else:
                     strips.append(rule)
 
+    env_strips = os.getenv("STRIP_WORDS", "").strip()
+    if env_strips:
+        seen_s = {s.lower() for s in strips}
+        for w in env_strips.split(","):
+            wc = w.strip()
+            if wc and wc.lower() not in seen_s:
+                strips.append(wc)
+                seen_s.add(wc.lower())
+
+    if replaces or strips:
+        try:
             # Apply replacements (longest first)
             for old_w, new_w in sorted(replaces, key=lambda x: len(x[0]), reverse=True):
                 if not old_w:
@@ -1198,6 +1218,8 @@ class DeepClonerEngine:
 
         except Exception as ex_fetch:
             logger.error(f"Error iterating messages for topic {source_topic_id}: {ex_fetch}")
+            if total_count == 0 and cloned_count == 0:
+                raise RuntimeError(f"Failed to read source topic #{source_topic_id}: {ex_fetch}") from ex_fetch
 
         return cloned_count, total_count
 

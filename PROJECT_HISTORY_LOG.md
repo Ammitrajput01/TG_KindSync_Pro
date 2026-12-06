@@ -2,6 +2,18 @@
 
 This log permanently documents root causes, architectural patterns, historical bugs, and applied fixes across all systems.
 
+## 📅 Log Entry: Sunday, 6 December 2026 | 06:32 PM IST
+
+### 112. Fixed Anonymous Admin `/clone` `0/0` Bot-Fallback & Unified Strip Words Sync
+* **Forensic Root Cause**:
+  1. When `/clone` was invoked inside `Study Help 2.0` (`-1004467980132`) with Anonymous Admin ON (`user_id=1087968824` / `@GroupAnonymousBot`), `get_vault_client_for_target(1087968824)` fell back to the Bot MTProto client, which Telegram blocks from `GetForumTopicsRequest` and `GetRepliesRequest`; `clone_topic_stream()` swallowed the error and returned `(0, 0)` (`Completed`).
+  2. `strip_sync.add_strip_rules()` performed file updates inside the SQLite `with suppress(Exception):` block (silently aborting file writes on any SQLite error), and `deep_cloner.clean_cloned_caption()` bypassed `strip_sync` + `.env` `STRIP_WORDS` and treated `#hashtag` rules (other than `#The...`) as comments.
+* **Applied Fixes**:
+  1. `devi/operator/session_vault.py`: Normalized Anonymous Admin (`1087968824`) and negative `sender_chat` IDs to Master Admin (`1553619403`) in `get_vault_client_for_target()`.
+  2. `devi/operator/deep_cloner.py`: Raised `RuntimeError` in `clone_topic_stream()` when `iter_messages` fails with `0` items instead of faking `0/0 Completed`; switched `clean_cloned_caption()` to `strip_sync.get_parsed_rules_cached()` + `.env` `STRIP_WORDS`.
+  3. `devi/operator/strip_sync.py`: Decoupled atomic file sync (`_sync_to_files`) from SQLite sync in `add_strip_rules()` and used `connect_sqlite()`.
+  4. Added requested icons/disclaimer strip words (`▶️`, `⬇️`, `🚨⚠️we are not owners or Leakers of this serial ...we just compressed the leaked hd files into small size ..`, etc.) via `add_strip_rules()`.
+
 ## 📅 Log Entry: Thursday, 3 December 2026 | 12:29 AM IST
 
 ### 111. Fixed `_scan_rule` Topic Gap Skipping (`min_id=0` + O(1) `is_processed` Lookup)

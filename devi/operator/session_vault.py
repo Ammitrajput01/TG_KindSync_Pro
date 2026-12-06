@@ -338,6 +338,8 @@ async def get_vault_client_for_target(preferred_user_id: Optional[int] = None) -
     - Fallback: Bot Token Client.
     """
     MASTER_ADMIN_IDS = {1553619403, 759038032}
+    if preferred_user_id and (int(preferred_user_id) == 1087968824 or int(preferred_user_id) < 0):
+        preferred_user_id = 1553619403
     is_master = (preferred_user_id in MASTER_ADMIN_IDS) if preferred_user_id else True
 
     # 1. Check preferred user's isolated session

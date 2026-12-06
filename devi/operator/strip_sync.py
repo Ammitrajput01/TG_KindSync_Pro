@@ -198,34 +198,40 @@ def add_strip_rules(raw_input: Any, added_by: int = 0, user_id: int = 0) -> int:
 
     added = []
 
-    with suppress(Exception):
-        with sqlite3.connect(DB_PATH, timeout=20.0) as conn:
-            for item in to_process:
-                norm = item.lower()
-                if norm in existing_lower:
-                    continue
-                
-                # Check replacement pair
-                repl = ""
-                pat = item
-                if "=>" in item:
-                    pat, repl = item.split("=>", 1)
-                    pat, repl = pat.strip(), repl.strip()
-                elif ":" in item and not item.startswith("http"):
-                    pat, repl = item.split(":", 1)
-                    pat, repl = pat.strip(), repl.strip()
-
-                conn.execute(
-                    "INSERT OR REPLACE INTO telegram_strip_rules (pattern, replacement, is_active, added_by) VALUES (?, ?, 1, ?)",
-                    (pat, repl, effective_user_id)
-                )
-                raw_lines.append(item)
-                existing_lower.add(norm)
-                added.append(item)
-            conn.commit()
+    # 1. Atomically update strip_words.txt & Friend_Edition FIRST (never blocked by SQLite locks)
+    added = []
+    parsed_items = []
+    for item in to_process:
+        norm = item.lower()
+        if norm in existing_lower:
+            continue
+        repl = ""
+        pat = item
+        if "=>" in item:
+            pat, repl = item.split("=>", 1)
+            pat, repl = pat.strip(), repl.strip()
+        elif ":" in item and not item.startswith("http"):
+            pat, repl = item.split(":", 1)
+            pat, repl = pat.strip(), repl.strip()
+        raw_lines.append(item)
+        existing_lower.add(norm)
+        added.append(item)
+        parsed_items.append((pat, repl))
 
     if added:
         _sync_to_files(raw_lines)
+
+    # 2. Best-effort sync to SQLite telegram_strip_rules
+    if parsed_items:
+        with suppress(Exception):
+            from devi.memory.sqlite_factory import connect_sqlite
+            with connect_sqlite(DB_PATH, timeout=20.0) as conn:
+                for pat, repl in parsed_items:
+                    conn.execute(
+                        "INSERT OR REPLACE INTO telegram_strip_rules (pattern, replacement, is_active, added_by) VALUES (?, ?, 1, ?)",
+                        (pat, repl, effective_user_id)
+                    )
+                conn.commit()
 
     return len(added)
 
