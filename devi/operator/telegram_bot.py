@@ -2325,6 +2325,90 @@ class DeviTelegramBot:
         except Exception as e:
             logger.warning(f"Failed to sync bot commands/profile: {e}")
 
+    async def _auto_resume_interrupted_clones(self, session: aiohttp.ClientSession):
+        """Automatically resumes interrupted /clone jobs from SQLite last_msg_id after bot restarts."""
+        await asyncio.sleep(5.0)
+        try:
+            from devi.operator.deep_cloner import (
+                DeepClonerEngine,
+                get_active_clone_jobs,
+                update_clone_job_progress,
+                resolve_source_topic_title,
+            )
+            from devi.operator.session_vault import get_vault_client_for_target
+            active_jobs = await asyncio.to_thread(get_active_clone_jobs)
+            if not active_jobs:
+                return
+            seen_keys = set()
+            to_resume = []
+            for j in active_jobs:
+                if str(j.get("status", "")).lower() != "running":
+                    continue
+                if str(j.get("source_chat")) == "-1004313086843":
+                    continue
+                key = (str(j.get("source_chat")), str(j.get("target_chat")), int(j.get("source_topic_id") or 0), int(j.get("target_topic_id") or 0))
+                if key in seen_keys:
+                    await asyncio.to_thread(update_clone_job_progress, j["id"], status="superseded")
+                    continue
+                seen_keys.add(key)
+                if int(j.get("target_topic_id") or 0) > 0 or int(j.get("last_msg_id") or 0) > 0:
+                    to_resume.append(j)
+
+            for j in to_resume:
+                jid = j["id"]
+                u_cli = None
+                try:
+                    u_cli, _ = await get_vault_client_for_target(preferred_user_id=int(j.get("user_id") or 1553619403))
+                    if not u_cli:
+                        logger.warning(f"Auto-resume Job #{jid}: no user session available.")
+                        continue
+                    src_chat = j["source_chat"]
+                    tgt_chat = j["target_chat"]
+                    src_top = int(j.get("source_topic_id") or 0)
+                    tgt_top = int(j.get("target_topic_id") or 0)
+                    p_chat = int(j.get("progress_chat_id") or tgt_chat)
+                    p_thread = tgt_top if tgt_top > 1 else None
+                    await self._send_message(
+                        session, p_chat,
+                        f"🔄 <b>Auto-Resuming Clone Job #{jid}</b> from message <code>#{int(j.get('last_msg_id') or 0)}</code>...",
+                        message_thread_id=p_thread
+                    )
+                    engine = DeepClonerEngine(self.token)
+                    if j.get("job_type") == "topic" or tgt_top > 0:
+                        real_title = j.get("current_topic_title") or await resolve_source_topic_title(u_cli, src_chat, src_top)
+                        res = await engine.clone_topic_stream(
+                            user_client=u_cli,
+                            source_chat_id=src_chat,
+                            target_chat_id=tgt_chat,
+                            source_topic_id=src_top,
+                            target_topic_id=tgt_top,
+                            topic_title=real_title,
+                            job_id=jid,
+                        )
+                        await asyncio.to_thread(update_clone_job_progress, jid, status="completed", completed_topics=1)
+                        await self._send_message(
+                            session, p_chat,
+                            f"✅ <b>Auto-Resumed Clone Job #{jid} Completed!</b> ({res.get('cloned', 0)} new items synced)",
+                            message_thread_id=p_thread
+                        )
+                    else:
+                        await engine.clone_entire_group(
+                            user_client=u_cli,
+                            source_chat_id=src_chat,
+                            target_chat_id=tgt_chat,
+                            job_id=jid,
+                        )
+                        await asyncio.to_thread(update_clone_job_progress, jid, status="completed")
+                except Exception as r_err:
+                    logger.error(f"Auto-resume Job #{jid} error: {r_err}", exc_info=True)
+                    await asyncio.to_thread(update_clone_job_progress, jid, status="failed", error_msg=str(r_err)[:300])
+                finally:
+                    if u_cli:
+                        with suppress(Exception):
+                            await u_cli.disconnect()
+        except Exception as outer_e:
+            logger.warning(f"Auto-resume clone check error: {outer_e}")
+
     async def start(self):
         await self.memory.initialize()
         if not self.token:
@@ -2375,6 +2459,8 @@ class DeviTelegramBot:
             self.create_tracked_task(self._periodic_welcome_purge_loop(session))
             # Scheduled Daily Joins Dispatcher (11:55 PM IST)
             self.create_tracked_task(self._periodic_daily_joins_loop(session))
+            # Auto-resume any interrupted /clone jobs from SQLite last_msg_id
+            self.create_tracked_task(self._auto_resume_interrupted_clones(session))
 
             while self.is_running:
                 try:

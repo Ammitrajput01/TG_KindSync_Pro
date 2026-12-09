@@ -2,6 +2,16 @@
 
 This log permanently documents root causes, architectural patterns, historical bugs, and applied fixes across all systems.
 
+## 📅 Log Entry: Thursday, 10 December 2026 | 12:08 AM IST
+
+### 123. Added Automatic `/clone` Job Auto-Resume on Bot Restart & Fixed `tg-study-cloner.service` Restart Loop
+* **Forensic Root Cause**:
+  - When `tg-kinddoc-bot.service` restarted on Dec 8 (after hitting 3.6 GB memory peak), active `/clone` tasks (e.g., `Job #4926` `PrepLadder Resolve 2.0`) remained in SQLite with `status='running'` and `last_msg_id=134` with no startup auto-resume handler.
+  - `deploy/tg-study-cloner.service` had `Restart=always`, causing systemd to restart the already-completed 101-topic cloner every 5 seconds (creating 25,000+ dummy jobs and spamming `-1003942399840`).
+* **Applied Fixes**:
+  - `devi/operator/telegram_bot.py`: Added `_auto_resume_interrupted_clones()` at startup in `DeviTelegramBot.start()` to resume interrupted `status='running'` jobs from `last_msg_id` via `DeepClonerEngine`.
+  - `deploy/tg-study-cloner.service`: Switched `Restart=always` to `Restart=on-failure` (`RestartSec=10`).
+
 ## 📅 Log Entry: Monday, 7 December 2026 | 01:33 AM IST
 
 ### 122. Fixed `/clone <source>` Inside Forum Topics Being Misrouted to Empty Single-Message Clone

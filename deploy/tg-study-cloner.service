@@ -8,8 +8,8 @@ User=ubuntu
 WorkingDirectory=/home/ubuntu/TG_KindSync_Pro
 Environment="PYTHONPATH=/home/ubuntu/TG_KindSync_Pro" "PYTHONUNBUFFERED=1" "MALLOC_ARENA_MAX=2" "PYTHONMALLOC=malloc"
 ExecStart=/home/ubuntu/TG_KindSync_Pro/.venv/bin/python -O scripts/run_study_help_clone.py
-Restart=always
-RestartSec=5
+Restart=on-failure
+RestartSec=10
 LimitNOFILE=65535
 LimitNPROC=65535
 MemoryHigh=1.5G
