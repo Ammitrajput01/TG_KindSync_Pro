@@ -167,6 +167,14 @@ async def resolve_hq_topic(
     return None
 
 
+def format_deleted_topic_meta(chat_id: int, chat_title: str) -> tuple[str, str]:
+    """Build deterministic SQLite key and <=64-char HQ forum topic title per source chat."""
+    clean = " ".join(str(chat_title or f"Chat {chat_id}").split()).strip()
+    key = f"deleted_radar:{int(chat_id)}"
+    title = f"🗑️ [{clean[:38]}] Deleted"[:64]
+    return key, title
+
+
 def attach_deleted_radar(
     client,
     bot_token: str,
@@ -213,11 +221,16 @@ def attach_deleted_radar(
             if not records:
                 return
             async with aiohttp.ClientSession() as session:
-                topic_id = await resolve_hq_topic(
-                    session, bot_token, hq_chat_id, "deleted_messages_radar", "🗑️ Deleted Messages Radar"
-                )
                 send_url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
+                topic_cache: dict[int, int | None] = {}
                 for rec in records:
+                    rec_cid = int(rec["chat_id"])
+                    if rec_cid not in topic_cache:
+                        t_key, t_title = format_deleted_topic_meta(rec_cid, rec["chat_title"])
+                        topic_cache[rec_cid] = await resolve_hq_topic(
+                            session, bot_token, hq_chat_id, t_key, t_title
+                        )
+                    topic_id = topic_cache[rec_cid]
                     body = html.escape((rec.get("text") or "[Media / No Text]")[:900])
                     alert = (
                         f"🗑️ <b>Deleted Message Captured</b>\n"

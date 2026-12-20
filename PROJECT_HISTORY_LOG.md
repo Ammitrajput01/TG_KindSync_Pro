@@ -5156,3 +5156,22 @@ This log permanently documents root causes, architectural patterns, historical b
   - `web/static/css/dashboard.css`
   - `web/static/js/dashboard.js`
   - `PROJECT_HISTORY_LOG.md`
+
+
+---
+
+## 📅 Log Entry: Sunday, 20 December 2026 | 10:05 PM
+
+### 61. Per-Chat Separate HQ Topics for Deleted Messages Radar
+* **Root Cause & Motivation**:
+  - All deleted-message alerts previously routed into one shared `🗑️ Deleted Messages Radar` topic in Kind Doctor HQ (`-1003942399840`).
+* **Implemented Changes**:
+  - Added `format_deleted_topic_meta(chat_id, chat_title)` in `devi/operator/deleted_radar.py` generating unique per-chat topic keys (`deleted_radar:<chat_id>`) and titles (`🗑️ [<Chat Title>] Deleted`, max 64 chars) so each group/chat automatically gets its own separate HQ forum topic.
+  - Added `test_per_chat_deleted_topic_meta` in `tests/test_deleted_radar_and_cache_sweeper.py`.
+* **Verification & Results**:
+  - `ruff check devi/operator/deleted_radar.py`: **All checks passed!**
+  - `pytest tests/test_deleted_radar_and_cache_sweeper.py`: **3 / 3 PASSED**.
+* **Affected Files**:
+  - `devi/operator/deleted_radar.py`
+  - `tests/test_deleted_radar_and_cache_sweeper.py`
+  - `PROJECT_HISTORY_LOG.md`

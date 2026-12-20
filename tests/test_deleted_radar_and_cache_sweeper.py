@@ -56,3 +56,14 @@ def test_deleted_radar_record_and_pop(tmp_path, monkeypatch):
     assert popped[0]["sender_name"] == "@student"
     # Second pop returns empty (no duplicate alerts)
     assert deleted_radar.pop_deleted_records(-10012345, [42]) == []
+
+
+def test_per_chat_deleted_topic_meta():
+    k1, t1 = deleted_radar.format_deleted_topic_meta(-100111, "Study Help 2.0")
+    k2, t2 = deleted_radar.format_deleted_topic_meta(-100222, "BE Mine")
+    assert k1 == "deleted_radar:-100111"
+    assert k2 == "deleted_radar:-100222"
+    assert k1 != k2
+    assert "Study Help 2.0" in t1
+    assert len(t1) <= 64 and len(t2) <= 64
+
