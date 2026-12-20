@@ -286,6 +286,17 @@ In Forum Topics, group members can simply mention the bot or send a message star
 
 ---
 
+### Module 7: Separated Telemetry, YouTube Lookahead Engine & HQ Radars ⚡
+| Command / Feature | Permission | Description & Working |
+| :--- | :--- | :--- |
+| `/fwstatus` / `/botstatus` / `/ytstatus` / `/allstatus` | Admin | Separated telemetry for TG KindSync Forwarder, KindDoc Bot, YouTube Downloader, and combined view. |
+| `/ytdl` / `/playlist` (Lookahead N+1 + `1080p`/Max Auto) | Admin | Downloads Lecture `N+1` while Lecture `N` uploads (`>=4 GB` free disk guard), live `%` progress bar (`3.5s`), SQLite playlist resume, `bgutil` PO Token + optional `aria2c`. |
+| **Per-Chat Deleted Messages Radar** | Auto (HQ + DM) | Telethon `events.MessageDeleted` (`devi/operator/deleted_radar.py`) creates dedicated `🗑️ [<Group>] Deleted` forum topics in Kind Doctor HQ (`-1003942399840`). |
+| **Safe `24h` Stale Cache Sweeper** | Auto (6h) | Cleans only `>24h` orphan `.part`/temp fragments in `cache/media_downloads/` when no `media_dl_*` task is active. |
+| **Web Cockpit (`:8080`)** | Admin | `/api/kinddoc/telemetry` shows KindDoc Bot processing, Forwarder velocity, Deleted Radar buffer, and Antigravity Quota countdowns. |
+
+---
+
 ## 🚀 4. How ANY Group Admin Can Setup `@KindDoc_bot`
 
 1. Open Telegram and search for [@KindDoc_bot](https://t.me/KindDoc_bot).

@@ -325,6 +325,15 @@ class MediaDownloaderEngine:
             except OSError:
                 pass
 
+        # Auto-wire bgutil YouTube PO Token provider if local sidecar (127.0.0.1:4416) is active
+        try:
+            with socket.create_connection(("127.0.0.1", 4416), timeout=0.15):
+                opts.setdefault("extractor_args", {})["youtubepot-bgutilhttp"] = {
+                    "base_url": ["http://127.0.0.1:4416"]
+                }
+        except OSError:
+            pass
+
         return opts
 
     async def extract_info(self, url: str, max_playlist_items: int = 50) -> Dict[str, Any]:
@@ -478,6 +487,12 @@ class MediaDownloaderEngine:
                 # Default: Best H.264 MP4 (Telegram streamable, avoid filesize<None trap on DASH)
                 opts["format"] = "bestvideo[vcodec^=avc1]+bestaudio[acodec^=mp4a]/bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best"
                 opts["merge_output_format"] = "mp4"
+
+            # Optional aria2c multi-connection acceleration when explicitly enabled or headless
+            aria2_bin = shutil.which("aria2c")
+            if aria2_bin and (os.getenv("YTDLP_USE_ARIA2C", "0").strip() == "1" or progress_callback is None):
+                opts["external_downloader"] = aria2_bin
+                opts["external_downloader_args"] = {"aria2c": ["--max-connection-per-server=16", "--split=16", "--min-split-size=1M"]}
 
             # Use aria2c only when not using a SOCKS5 proxy (aria2c does not support socks5://)
             if shutil.which("aria2c") and not str(opts.get("proxy") or "").startswith("socks"):

@@ -5196,3 +5196,20 @@ This log permanently documents root causes, architectural patterns, historical b
   - `devi/operator/polyglot_accelerator.py`
   - `tests/test_native_accel_and_profiler.py`
   - `PROJECT_HISTORY_LOG.md`
+
+
+---
+
+## 📅 Log Entry: Sunday, 20 December 2026 | 10:35 PM
+
+### 63. `media_downloader.py` `bgutil` + `aria2c` Auto-Wiring & Docs Sync (`CLAUDE.md`, `BOT_GUIDE_AND_COMMANDS.md`)
+* **Implemented Changes**:
+  1. Added `bgutil` PO Token sidecar auto-detection (`127.0.0.1:4416`) in `_get_base_ydl_opts()` and optional `aria2c` multi-connection acceleration (`YTDLP_USE_ARIA2C=1` or headless) in `devi/operator/media_downloader.py`.
+  2. Synced `docs/CLAUDE.md` and `docs/BOT_GUIDE_AND_COMMANDS.md` with all current features, commands, HQ radars, and acceleration modules.
+* **Verification & Results**:
+  - `py_compile devi/operator/media_downloader.py` + `tests/run_all_tests.py`: **17 / 17 PASSED**.
+* **Affected Files**:
+  - `devi/operator/media_downloader.py`
+  - `docs/CLAUDE.md`
+  - `docs/BOT_GUIDE_AND_COMMANDS.md`
+  - `PROJECT_HISTORY_LOG.md`
