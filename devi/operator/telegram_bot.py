@@ -2489,6 +2489,8 @@ class DeviTelegramBot:
 
             # Auto-purge sweep: ensures expired welcome cards (>24h) are cleaned even across bot restarts
             self.create_tracked_task(self._periodic_welcome_purge_loop(session))
+            # Safe 24h stale YouTube cache sweeper (never touches active downloads or cloning files)
+            self.create_tracked_task(self._periodic_cache_sweep_loop())
             # Scheduled Daily Joins Dispatcher (11:55 PM IST)
             self.create_tracked_task(self._periodic_daily_joins_loop(session))
             # Auto-resume any interrupted /clone jobs from SQLite last_msg_id
@@ -3855,6 +3857,29 @@ class DeviTelegramBot:
         """Asynchronously waits for delay_seconds and deletes the message to keep group clean."""
         await asyncio.sleep(delay_seconds)
         await self._delete_message(session, chat_id, message_id)
+
+    async def _periodic_cache_sweep_loop(self):
+        """
+        Safe 6-hour maintenance loop:
+        Only sweeps >24h orphan fragments inside cache/media_downloads/ when NO YouTube download task is active.
+        Never touches active downloads, cloning files, history_core.sqlite, or sessions.
+        """
+        while self.is_running:
+            try:
+                has_active_dl = any(
+                    not t.done() and t.get_name().startswith("media_dl_")
+                    for t in getattr(self, "_tracked_tasks", set())
+                )
+                if not has_active_dl:
+                    res = await asyncio.to_thread(media_engine.sweep_stale_cache, 24.0)
+                    if res.get("deleted_count", 0) > 0:
+                        logger.info(
+                            f"🧹 Stale cache sweep: removed {res['deleted_count']} orphan >24h files "
+                            f"({res['freed_bytes'] / (1024 * 1024):.1f} MB freed)."
+                        )
+            except Exception as exc:
+                logger.debug(f"Cache sweep loop notice: {exc}")
+            await asyncio.sleep(6 * 3600)
 
     async def _periodic_welcome_purge_loop(self, session: aiohttp.ClientSession):
         """

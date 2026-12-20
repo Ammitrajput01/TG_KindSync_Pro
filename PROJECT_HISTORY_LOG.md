@@ -5109,3 +5109,27 @@ This log permanently documents root causes, architectural patterns, historical b
   - `devi/operator/telegram_bot.py`
   - `tests/test_fast_transfer_reconnect.py`
   - `PROJECT_HISTORY_LOG.md`
+
+
+---
+
+## 📅 Log Entry: Sunday, 20 December 2026 | 07:10 PM
+
+### 59. Safe 24h Stale Cache Sweeper, Deleted-Message Admin & HQ Radar, and HQ Quota Radar
+* **Root Cause & Motivation**:
+  1. `cache/media_downloads/` accumulated `10 GB` of crashed/interrupted `.part`/`.ytdl` fragments because `cleanup_files()` only ran on successful upload completion.
+  2. Deleted-message notifications were missing (`Bot API` does not emit delete events, requiring a `Telethon` `events.MessageDeleted` listener + 24h SQLite cache).
+  3. Dr. Amit requested dedicated Forum Topics inside **Kind Doctor HQ (`-1003942399840`)** for both `🗑️ Deleted Messages Radar` and `⚡ AI & Antigravity Quota Radar`.
+* **Implemented Changes**:
+  1. Added `MediaDownloaderEngine.sweep_stale_cache(max_age_hours=24.0, active_paths=None)` in `devi/operator/media_downloader.py` and wired `_periodic_cache_sweep_loop()` in `devi/operator/telegram_bot.py` (runs every 6h, skips if any `media_dl_*` task is active, never touches `history_core.sqlite`, `sessions/`, or cloning files).
+  2. Created `devi/operator/deleted_radar.py` (`record_message`, `pop_deleted_records`, `resolve_hq_topic`, `attach_deleted_radar`) and wired it in `tg_kindsync_pro.py` (`setup_remote_control_listener`), routing deleted messages to both **Kind Doctor HQ** (`🗑️ Deleted Messages Radar`) and Admin DMs (`1553619403`, `759038032`).
+  3. Updated `C:\Users\Ammit\.gemini\config\scripts\quota_reset_notifier.py` to auto-create/post into **Kind Doctor HQ** (`⚡ AI & Antigravity Quota Radar`) and support optional Sinch WhatsApp webhook alongside Telegram + Gmail.
+* **Verification & Results**:
+  - `ruff check`, `py_compile`, `pytest tests/test_deleted_radar_and_cache_sweeper.py tests/test_fast_transfer_reconnect.py` (**5 / 5 PASSED**), and `tests/run_all_tests.py` (**17 / 17 PASSED**).
+* **Affected Files**:
+  - `devi/operator/deleted_radar.py`
+  - `devi/operator/media_downloader.py`
+  - `devi/operator/telegram_bot.py`
+  - `tg_kindsync_pro.py`
+  - `tests/test_deleted_radar_and_cache_sweeper.py`
+  - `PROJECT_HISTORY_LOG.md`

@@ -1,0 +1,256 @@
+"""Deleted-Message Admin DM & Kind Doctor HQ Radar for Telethon MTProto."""
+
+from __future__ import annotations
+
+import html
+import logging
+import sqlite3
+import time
+from collections.abc import Iterable
+from contextlib import suppress
+
+import aiohttp
+from telethon import events
+
+from devi.memory.sqlite_factory import connect_sqlite as get_db_conn
+
+logger = logging.getLogger("DEVI.DeletedRadar")
+
+DEFAULT_HQ_CHAT_ID = -1003942399840
+DEFAULT_ADMIN_IDS = (1553619403, 759038032)
+CACHE_TTL_SECONDS = 24 * 3600
+
+
+def ensure_radar_tables() -> None:
+    """Create SQLite tables for 24h message cache and HQ system topics."""
+    with get_db_conn() as conn:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS deleted_radar_cache ("
+            "chat_id INTEGER NOT NULL, "
+            "msg_id INTEGER NOT NULL, "
+            "sender_id INTEGER, "
+            "sender_name TEXT, "
+            "chat_title TEXT, "
+            "text TEXT, "
+            "media_type TEXT, "
+            "created_at REAL NOT NULL, "
+            "PRIMARY KEY (chat_id, msg_id))"
+        )
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS telegram_hq_system_topics ("
+            "topic_key TEXT PRIMARY KEY, "
+            "chat_id INTEGER NOT NULL, "
+            "topic_id INTEGER NOT NULL, "
+            "topic_title TEXT, "
+            "updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)"
+        )
+
+
+def record_message(
+    chat_id: int,
+    msg_id: int,
+    sender_id: int | None,
+    sender_name: str,
+    chat_title: str,
+    text: str,
+    media_type: str = "",
+    now_ts: float | None = None,
+) -> None:
+    """Store incoming message metadata for 24h so deleted messages can be recovered."""
+    ts = now_ts if now_ts is not None else time.time()
+    ensure_radar_tables()
+    with get_db_conn() as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO deleted_radar_cache "
+            "(chat_id, msg_id, sender_id, sender_name, chat_title, text, media_type, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                int(chat_id),
+                int(msg_id),
+                int(sender_id) if sender_id is not None else None,
+                (sender_name or "Unknown")[:120],
+                (chat_title or str(chat_id))[:120],
+                (text or "")[:1500],
+                (media_type or "")[:40],
+                float(ts),
+            ),
+        )
+        # Lightweight opportunistic prune of expired (>24h) entries
+        if int(msg_id) % 50 == 0:
+            conn.execute("DELETE FROM deleted_radar_cache WHERE created_at < ?", (ts - CACHE_TTL_SECONDS,))
+
+
+def pop_deleted_records(chat_id: int | None, msg_ids: Iterable[int]) -> list[dict]:
+    """Fetch and remove cached message metadata for deleted message IDs."""
+    ids = [int(m) for m in msg_ids if m is not None]
+    if not ids:
+        return []
+    ensure_radar_tables()
+    placeholders = ",".join("?" for _ in ids)
+    with get_db_conn() as conn:
+        if chat_id is not None:
+            rows = conn.execute(
+                f"SELECT chat_id, msg_id, sender_id, sender_name, chat_title, text, media_type, created_at "
+                f"FROM deleted_radar_cache WHERE chat_id = ? AND msg_id IN ({placeholders})",
+                [int(chat_id), *ids],
+            ).fetchall()
+            conn.execute(
+                f"DELETE FROM deleted_radar_cache WHERE chat_id = ? AND msg_id IN ({placeholders})",
+                [int(chat_id), *ids],
+            )
+        else:
+            rows = conn.execute(
+                f"SELECT chat_id, msg_id, sender_id, sender_name, chat_title, text, media_type, created_at "
+                f"FROM deleted_radar_cache WHERE msg_id IN ({placeholders})",
+                ids,
+            ).fetchall()
+            conn.execute(
+                f"DELETE FROM deleted_radar_cache WHERE msg_id IN ({placeholders})",
+                ids,
+            )
+    return [
+        {
+            "chat_id": r[0],
+            "msg_id": r[1],
+            "sender_id": r[2],
+            "sender_name": r[3],
+            "chat_title": r[4],
+            "text": r[5],
+            "media_type": r[6],
+            "created_at": r[7],
+        }
+        for r in rows
+    ]
+
+
+async def resolve_hq_topic(
+    session: aiohttp.ClientSession,
+    bot_token: str,
+    hq_chat_id: int,
+    topic_key: str,
+    topic_title: str,
+    icon_color: int = 0xFB6F92,
+) -> int | None:
+    """Return cached HQ forum topic ID or create it once via Bot API."""
+    if not bot_token or not hq_chat_id:
+        return None
+    ensure_radar_tables()
+    with get_db_conn() as conn:
+        row = conn.execute(
+            "SELECT topic_id FROM telegram_hq_system_topics WHERE topic_key = ? AND chat_id = ?",
+            (topic_key, int(hq_chat_id)),
+        ).fetchone()
+        if row and row[0]:
+            return int(row[0])
+
+    url = f"https://api.telegram.org/bot{bot_token}/createForumTopic"
+    try:
+        async with session.post(
+            url,
+            json={"chat_id": int(hq_chat_id), "name": topic_title[:64], "icon_color": icon_color},
+            timeout=12,
+        ) as resp:
+            if resp.status == 200:
+                data = await resp.json()
+                tid = data.get("result", {}).get("message_thread_id")
+                if tid:
+                    with get_db_conn() as conn:
+                        conn.execute(
+                            "INSERT OR REPLACE INTO telegram_hq_system_topics "
+                            "(topic_key, chat_id, topic_id, topic_title, updated_at) "
+                            "VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)",
+                            (topic_key, int(hq_chat_id), int(tid), topic_title[:64]),
+                        )
+                    return int(tid)
+    except (aiohttp.ClientError, sqlite3.Error, OSError, TimeoutError) as exc:
+        logger.debug(f"HQ topic create error ({topic_key}): {exc}")
+    return None
+
+
+def attach_deleted_radar(
+    client,
+    bot_token: str,
+    hq_chat_id: int = DEFAULT_HQ_CHAT_ID,
+    admin_ids: tuple[int, ...] = DEFAULT_ADMIN_IDS,
+) -> None:
+    """Attach non-blocking NewMessage cache + MessageDeleted relay to a Telethon client."""
+    if not client or not bot_token:
+        return
+    if getattr(client, "_deleted_radar_attached", False):
+        return
+    client._deleted_radar_attached = True
+
+    @client.on(events.NewMessage())
+    async def _cache_incoming(event):
+        try:
+            chat_id = event.chat_id
+            if not chat_id or int(chat_id) == int(hq_chat_id):
+                return
+            msg = event.message
+            if not msg or getattr(msg, "out", False):
+                return
+            sender = await event.get_sender()
+            chat = await event.get_chat()
+            s_id = getattr(sender, "id", None)
+            uname = getattr(sender, "username", None)
+            fname = getattr(sender, "first_name", "") or ""
+            s_name = f"@{uname}" if uname else (fname or str(s_id or "Unknown"))
+            c_title = getattr(chat, "title", None) or getattr(chat, "first_name", None) or str(chat_id)
+            m_type = "media" if getattr(msg, "media", None) else "text"
+            txt = getattr(msg, "raw_text", None) or ""
+            if txt or m_type == "media":
+                record_message(int(chat_id), int(msg.id), s_id, s_name, c_title, txt, m_type)
+        except (sqlite3.Error, OSError, ValueError) as exc:
+            logger.debug(f"Deleted radar cache skip: {exc}")
+
+    @client.on(events.MessageDeleted())
+    async def _on_deleted(event):
+        try:
+            chat_id = getattr(event, "chat_id", None)
+            if chat_id and int(chat_id) == int(hq_chat_id):
+                return
+            records = pop_deleted_records(chat_id, getattr(event, "deleted_ids", []) or [])
+            if not records:
+                return
+            async with aiohttp.ClientSession() as session:
+                topic_id = await resolve_hq_topic(
+                    session, bot_token, hq_chat_id, "deleted_messages_radar", "🗑️ Deleted Messages Radar"
+                )
+                send_url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
+                for rec in records:
+                    body = html.escape((rec.get("text") or "[Media / No Text]")[:900])
+                    alert = (
+                        f"🗑️ <b>Deleted Message Captured</b>\n"
+                        f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+                        f"🏛️ <b>Chat:</b> <code>{html.escape(str(rec['chat_title']))}</code> (<code>{rec['chat_id']}</code>)\n"
+                        f"👤 <b>Sender:</b> <code>{html.escape(str(rec['sender_name']))}</code> (<code>{rec.get('sender_id')}</code>)\n"
+                        f"📦 <b>Type:</b> <code>{rec.get('media_type') or 'text'}</code> | 🆔 <code>{rec['msg_id']}</code>\n"
+                        f"💬 <b>Content:</b>\n<pre>{body}</pre>"
+                    )
+                    if topic_id:
+                        with suppress(Exception):
+                            await session.post(
+                                send_url,
+                                json={
+                                    "chat_id": int(hq_chat_id),
+                                    "message_thread_id": int(topic_id),
+                                    "text": alert,
+                                    "parse_mode": "HTML",
+                                    "disable_web_page_preview": True,
+                                },
+                                timeout=10,
+                            )
+                    for adm in admin_ids:
+                        with suppress(Exception):
+                            await session.post(
+                                send_url,
+                                json={
+                                    "chat_id": int(adm),
+                                    "text": alert,
+                                    "parse_mode": "HTML",
+                                    "disable_web_page_preview": True,
+                                },
+                                timeout=10,
+                            )
+        except (aiohttp.ClientError, sqlite3.Error, OSError, TimeoutError, ValueError) as exc:
+            logger.debug(f"Deleted radar relay note: {exc}")

@@ -701,6 +701,35 @@ class MediaDownloaderEngine:
                     logger.debug(f"File cleanup notice for {p}: {e}")
 
     @staticmethod
+    def sweep_stale_cache(
+        max_age_hours: float = 24.0,
+        active_paths: Optional[set] = None,
+    ) -> Dict[str, int]:
+        """Safely remove stale >24h orphan fragments ONLY inside cache/media_downloads/."""
+        if not DOWNLOADS_DIR.exists():
+            return {"deleted_count": 0, "freed_bytes": 0}
+        cutoff = time.time() - (max_age_hours * 3600.0)
+        protected = {str(Path(p).resolve()) for p in (active_paths or set()) if p}
+        deleted = 0
+        freed = 0
+        for item in DOWNLOADS_DIR.iterdir():
+            if not item.is_file():
+                continue
+            try:
+                resolved = str(item.resolve())
+                if resolved in protected:
+                    continue
+                st = item.stat()
+                if st.st_mtime < cutoff:
+                    sz = st.st_size
+                    item.unlink(missing_ok=True)
+                    deleted += 1
+                    freed += sz
+            except Exception as exc:
+                logger.debug(f"Stale cache sweep skipped {item.name}: {exc}")
+        return {"deleted_count": deleted, "freed_bytes": freed}
+
+    @staticmethod
     def format_media_caption(
         title: str | Dict[str, Any],
         duration_str: Optional[str] = None,

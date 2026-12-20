@@ -5304,6 +5304,12 @@ class TerminalPlatform:
     def setup_remote_control_listener(self):
         client = self.session_mgr.get_client()
         if not client: return
+
+        with suppress(Exception):
+            from devi.operator.deleted_radar import attach_deleted_radar
+            _bot_tok = os.getenv("DEVI_TELEGRAM_BOT_TOKEN", "").strip()
+            _hq_id = int(os.getenv("ADMIN_HUB_CHAT_ID", "-1003942399840") or -1003942399840)
+            attach_deleted_radar(client, _bot_tok, hq_chat_id=_hq_id)
         
         @client.on(events.NewMessage(chats="me"))
         async def handle_remote_command(event):
