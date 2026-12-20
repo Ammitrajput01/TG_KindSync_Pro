@@ -152,10 +152,8 @@ goto MAIN_MENU
 
 :RUN_SETUP
 cls
-if exist "tools\launchers\EASY_SETUP.bat" (
-    call "tools\launchers\EASY_SETUP.bat"
-) else if exist "EASY_SETUP.bat" (
-    call "EASY_SETUP.bat"
+if exist "tools\5_INSTALL_DEPENDENCIES.bat" (
+    call "tools\5_INSTALL_DEPENDENCIES.bat"
 ) else (
     echo [*] Installing required packages...
     python -m pip install -r requirements.txt

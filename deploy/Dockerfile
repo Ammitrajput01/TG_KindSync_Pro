@@ -29,5 +29,5 @@ COPY . .
 # Create volume mount points for persistent session, DB, and logs
 VOLUME ["/app/logs", "/app/db_backups"]
 
-# Default entrypoint runs the main forwarder
-CMD ["python", "main.py"]
+# Default entrypoint runs the main forwarder in live headless mode
+CMD ["python", "-O", "main.py", "--live"]

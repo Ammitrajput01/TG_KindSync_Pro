@@ -11,6 +11,7 @@ Verification Suite for:
 import asyncio
 import json
 import sys
+import pytest
 from pathlib import Path
 from unittest.mock import MagicMock, AsyncMock
 
@@ -25,6 +26,7 @@ from web_dashboard import DashboardServer
 from devi.operator.telegram_bot import DeviTelegramBot
 
 
+@pytest.mark.asyncio
 async def test_tma_auth_and_cdss():
     """Verify TMA 2.0 Biometric Auto-Auth and CDSS endpoints."""
     # Initialize DashboardServer instance without starting port listener

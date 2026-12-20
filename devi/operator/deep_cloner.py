@@ -21,14 +21,29 @@ from typing import Optional, Dict, List, Tuple, Any
 from contextlib import suppress
 from pathlib import Path
 
+import copy
 import random
 from telethon import TelegramClient
 from telethon.helpers import generate_random_long
-from telethon.tl.types import InputPeerChannel, MessageActionTopicCreate, MessageActionTopicEdit
+from telethon.tl.types import (
+    InputPeerChannel,
+    MessageActionTopicCreate,
+    MessageActionTopicEdit,
+    MessageMediaContact,
+    MessageMediaDice,
+    MessageMediaEmpty,
+    MessageMediaGeo,
+    MessageMediaGeoLive,
+    MessageMediaPoll,
+    MessageMediaUnsupported,
+    MessageMediaVenue,
+    MessageMediaWebPage,
+)
 from telethon.tl.functions.messages import GetForumTopicsRequest, CreateForumTopicRequest, EditForumTopicRequest
 from telethon.errors import FloodWaitError, ChannelPrivateError, ChatAdminRequiredError
 
 import aiohttp
+from devi.memory.sqlite_factory import sqlite_session
 from devi.operator.session_vault import (
     get_vault_client_for_target, get_user_client,
     register_user_job_task, DB_PATH
@@ -43,11 +58,21 @@ ROOT_DIR = Path(__file__).resolve().parent.parent.parent
 # Database Initialization & Job Management
 # ---------------------------------------------------------------------------
 
+def _bot_api_chat_id(chat_id: Any) -> int:
+    """Normalizes supergroup/channel IDs for Telegram Bot API (-100 prefix)."""
+    cid_str = str(chat_id).strip()
+    if cid_str.startswith("-100"):
+        return int(cid_str)
+    val = int(cid_str)
+    if val < 0:
+        return val
+    return int(f"-100{val}")
+
+
 def init_clone_jobs_table(mark_stale: bool = False):
     """Initializes persistent clone jobs schema in SQLite without mutating active jobs on import."""
     try:
-        from devi.memory.sqlite_factory import connect_sqlite
-        with connect_sqlite(DB_PATH, timeout=30.0) as conn:
+        with sqlite_session(DB_PATH, timeout=30.0) as conn:
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS telegram_clone_jobs (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -71,6 +96,18 @@ def init_clone_jobs_table(mark_stale: bool = False):
                     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 )
             """)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS telegram_clone_topic_progress (
+                    job_id INTEGER NOT NULL,
+                    source_topic_id INTEGER NOT NULL,
+                    target_topic_id INTEGER DEFAULT 0,
+                    last_msg_id INTEGER DEFAULT 0,
+                    cloned_messages INTEGER DEFAULT 0,
+                    status TEXT DEFAULT 'running',
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    PRIMARY KEY (job_id, source_topic_id)
+                )
+            """)
             conn.execute("CREATE INDEX IF NOT EXISTS idx_clone_jobs_status ON telegram_clone_jobs(status, id DESC)")
             if mark_stale:
                 conn.execute("UPDATE telegram_clone_jobs SET status = 'interrupted' WHERE status = 'running'")
@@ -83,8 +120,7 @@ def create_clone_job(user_id: int, source_chat: str, target_chat: str, job_type:
                      progress_msg_id: int = 0, progress_chat_id: int = 0) -> int:
     """Inserts a new persistent clone job record into database."""
     init_clone_jobs_table(mark_stale=False)
-    from devi.memory.sqlite_factory import connect_sqlite
-    with connect_sqlite(DB_PATH, timeout=30.0) as conn:
+    with sqlite_session(DB_PATH, timeout=30.0) as conn:
         cur = conn.execute("""
             INSERT INTO telegram_clone_jobs 
             (user_id, source_chat, target_chat, job_type, source_topic_id, target_topic_id, progress_msg_id, progress_chat_id, status)
@@ -97,7 +133,7 @@ def update_clone_job_progress(job_id: int, cloned_inc: int = 0, last_msg_id: int
                               current_topic_title: str = None, completed_topics: int = None,
                               total_topics: int = None, status: str = None, error_msg: str = None):
     """Updates real-time progress checkpoint for a running clone job."""
-    with sqlite3.connect(DB_PATH, timeout=20.0) as conn:
+    with sqlite_session(DB_PATH, timeout=20.0) as conn:
         updates = ["updated_at = CURRENT_TIMESTAMP"]
         params = []
         if cloned_inc > 0:
@@ -125,6 +161,58 @@ def update_clone_job_progress(job_id: int, cloned_inc: int = 0, last_msg_id: int
         conn.execute(f"UPDATE telegram_clone_jobs SET {', '.join(updates)} WHERE id = ?", params)
         conn.commit()
 
+
+def get_topic_clone_progress(job_id: int, source_topic_id: int) -> Optional[dict]:
+    """Retrieves per-topic checkpoint for a multi-topic group clone job."""
+    if not job_id:
+        return None
+    init_clone_jobs_table(mark_stale=False)
+    with sqlite_session(DB_PATH, timeout=20.0) as conn:
+        conn.row_factory = sqlite3.Row
+        row = conn.execute(
+            "SELECT * FROM telegram_clone_topic_progress WHERE job_id = ? AND source_topic_id = ?",
+            (int(job_id), int(source_topic_id or 0)),
+        ).fetchone()
+        return dict(row) if row else None
+
+
+def update_topic_clone_progress(
+    job_id: int,
+    source_topic_id: int,
+    target_topic_id: int = 0,
+    last_msg_id: int = 0,
+    cloned_inc: int = 0,
+    status: Optional[str] = None,
+):
+    """Upserts per-topic checkpoint so topics never overwrite each other's last_msg_id."""
+    if not job_id:
+        return
+    with sqlite_session(DB_PATH, timeout=20.0) as conn:
+        conn.execute(
+            """
+            INSERT INTO telegram_clone_topic_progress
+                (job_id, source_topic_id, target_topic_id, last_msg_id, cloned_messages, status, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(job_id, source_topic_id) DO UPDATE SET
+                target_topic_id = CASE WHEN excluded.target_topic_id > 0 THEN excluded.target_topic_id ELSE telegram_clone_topic_progress.target_topic_id END,
+                last_msg_id = CASE WHEN excluded.last_msg_id > telegram_clone_topic_progress.last_msg_id THEN excluded.last_msg_id ELSE telegram_clone_topic_progress.last_msg_id END,
+                cloned_messages = telegram_clone_topic_progress.cloned_messages + excluded.cloned_messages,
+                status = COALESCE(?, telegram_clone_topic_progress.status),
+                updated_at = CURRENT_TIMESTAMP
+            """,
+            (
+                int(job_id),
+                int(source_topic_id or 0),
+                int(target_topic_id or 0),
+                int(last_msg_id or 0),
+                int(cloned_inc or 0),
+                status or "running",
+                status,
+            ),
+        )
+        conn.commit()
+
+
 async def async_update_clone_job_progress(job_id: int, cloned_inc: int = 0, last_msg_id: int = 0,
                                          current_topic_title: str = None, completed_topics: int = None,
                                          total_topics: int = None, status: str = None, error_msg: str = None):
@@ -141,10 +229,30 @@ async def async_update_clone_job_progress(job_id: int, cloned_inc: int = 0, last
         error_msg=error_msg,
     )
 
+
+async def async_update_topic_clone_progress(
+    job_id: int,
+    source_topic_id: int,
+    target_topic_id: int = 0,
+    last_msg_id: int = 0,
+    cloned_inc: int = 0,
+    status: Optional[str] = None,
+):
+    return await asyncio.to_thread(
+        update_topic_clone_progress,
+        job_id,
+        source_topic_id,
+        target_topic_id=target_topic_id,
+        last_msg_id=last_msg_id,
+        cloned_inc=cloned_inc,
+        status=status,
+    )
+
+
 def get_clone_job(job_id: int) -> Optional[dict]:
     """Retrieves clone job status."""
     init_clone_jobs_table(mark_stale=False)
-    with sqlite3.connect(DB_PATH, timeout=20.0) as conn:
+    with sqlite_session(DB_PATH, timeout=20.0) as conn:
         conn.row_factory = sqlite3.Row
         row = conn.execute("SELECT * FROM telegram_clone_jobs WHERE id = ?", (job_id,)).fetchone()
         return dict(row) if row else None
@@ -152,7 +260,7 @@ def get_clone_job(job_id: int) -> Optional[dict]:
 def get_active_clone_jobs(user_id: Optional[int] = None) -> List[dict]:
     """Lists currently running or paused clone jobs."""
     init_clone_jobs_table(mark_stale=False)
-    with sqlite3.connect(DB_PATH, timeout=20.0) as conn:
+    with sqlite_session(DB_PATH, timeout=20.0) as conn:
         conn.row_factory = sqlite3.Row
         if user_id:
             rows = conn.execute("SELECT * FROM telegram_clone_jobs WHERE user_id = ? AND status IN ('running', 'paused') ORDER BY id DESC", (user_id,)).fetchall()
@@ -559,15 +667,12 @@ async def get_or_create_target_topic(
                         created_msg_id = update.id
                         break
                 if created_msg_id > 1:
-                    with sqlite3.connect(DB_PATH, timeout=20.0) as conn:
+                    with sqlite_session(DB_PATH, timeout=20.0) as conn:
                         conn.execute(
                             "INSERT OR REPLACE INTO telegram_group_topics (chat_id, topic_id, topic_title) VALUES (?, ?, ?)",
                             (target_chat_id, created_msg_id, clean_title)
                         )
-                        conn.commit()
                     logger.info(f"✅ Created topic '{clean_title}' (#{created_msg_id}) in {target_chat_id} via MTProto")
-                    if os.getenv("AUTO_CLOSE_TOPICS", "false").strip().lower() in ("true", "1", "yes"):
-                        await set_forum_topic_closed(bot_token, user_client, target_chat_id, created_msg_id, closed=True)
                     await asyncio.sleep(1.5)  # Safe MTProto delay
                     return created_msg_id
             except FloodWaitError as ex_flood:
@@ -598,7 +703,7 @@ async def set_forum_topic_closed(
             async with aiohttp.ClientSession() as sess:
                 async with sess.post(
                     f"https://api.telegram.org/bot{bot_token}/{method}",
-                    json={"chat_id": int(chat_id), "message_thread_id": tid},
+                    json={"chat_id": _bot_api_chat_id(chat_id), "message_thread_id": tid},
                     timeout=aiohttp.ClientTimeout(total=15),
                 ) as resp:
                     data = await resp.json()
@@ -659,7 +764,7 @@ async def publish_topic_summary_and_index(
     pinned_msg_id = None
     if update_index and tid > 0:
         try:
-            with sqlite3.connect(DB_PATH, timeout=15.0) as conn:
+            with sqlite_session(DB_PATH, timeout=15.0) as conn:
                 conn.row_factory = sqlite3.Row
                 conn.execute(
                     "CREATE TABLE IF NOT EXISTS telegram_pinned_index_cards "
@@ -679,23 +784,30 @@ async def publish_topic_summary_and_index(
 
             if rows:
                 clean_cid = str(target_chat_id).replace("-100", "", 1)
+                footer_lines = [
+                    "━━━━━━━━━━━━━━━━━━━━━━━━━━━━",
+                    f"📚 <a href=\"https://t.me/be_as_kind\"><b>Kind Doctor &amp; Team</b></a> · 💬 <a href=\"https://t.me/KindDoc_bot\"><b>Group Study Help 😉</b></a>",
+                ]
                 lines = [
                     f"📑 <b>INDEX: {html.escape(clean_title)}</b>",
                     "━━━━━━━━━━━━━━━━━━━━━━━━━━━━",
                 ]
+                cur_len = sum(len(l) + 1 for l in lines) + sum(len(l) + 1 for l in footer_lines)
                 for idx, r in enumerate(rows, 1):
                     ic = r["icon"] or ("🎬" if r["item_type"] == "video" else "📑")
                     t_lbl = html.escape(str(r["title"] or f"Lecture {idx}")[:55])
                     lnk = r["custom_link"] or (f"https://t.me/c/{clean_cid}/{tid}/{r['msg_id']}" if tid > 1 else f"https://t.me/c/{clean_cid}/{r['msg_id']}")
-                    lines.append(f"{idx}. {ic} <a href=\"{lnk}\">{t_lbl}</a>")
-                lines.extend([
-                    "━━━━━━━━━━━━━━━━━━━━━━━━━━━━",
-                    f"📚 <a href=\"https://t.me/be_as_kind\"><b>Kind Doctor &amp; Team</b></a> · 💬 <a href=\"https://t.me/KindDoc_bot\"><b>Group Study Help 😉</b></a>",
-                ])
-                card_html = "\n".join(lines)[:4000]
+                    entry = f"{idx}. {ic} <a href=\"{lnk}\">{t_lbl}</a>"
+                    if cur_len + len(entry) + 1 > 3980:
+                        break
+                    lines.append(entry)
+                    cur_len += len(entry) + 1
+                lines.extend(footer_lines)
+                card_html = "\n".join(lines)
+                bot_cid = _bot_api_chat_id(target_chat_id)
                 if existing_pin_id and bot_token:
                     res = await _bot_post("editMessageText", {
-                        "chat_id": int(target_chat_id),
+                        "chat_id": bot_cid,
                         "message_id": existing_pin_id,
                         "text": card_html,
                         "parse_mode": "HTML",
@@ -705,7 +817,7 @@ async def publish_topic_summary_and_index(
                         pinned_msg_id = existing_pin_id
                 if not pinned_msg_id and bot_token:
                     payload = {
-                        "chat_id": int(target_chat_id),
+                        "chat_id": bot_cid,
                         "text": card_html,
                         "parse_mode": "HTML",
                         "disable_web_page_preview": True,
@@ -754,7 +866,7 @@ async def publish_topic_summary_and_index(
         )
         sent_sum = False
         if bot_token:
-            p = {"chat_id": int(target_chat_id), "text": summary_html, "parse_mode": "HTML", "disable_web_page_preview": True}
+            p = {"chat_id": _bot_api_chat_id(target_chat_id), "text": summary_html, "parse_mode": "HTML", "disable_web_page_preview": True}
             if tid > 1:
                 p["message_thread_id"] = tid
             res = await _bot_post("sendMessage", p)
@@ -768,7 +880,13 @@ async def publish_topic_summary_and_index(
         if not clean_title.startswith("✅") and user_client:
             with suppress(Exception):
                 peer = await _safe_resolve_entity(user_client, target_chat_id)
-                await user_client(EditForumTopicRequest(peer=peer, topic_id=tid, title=f"✅ {clean_title}"[:128]))
+                badged_title = f"✅ {clean_title}"[:128]
+                await user_client(EditForumTopicRequest(peer=peer, topic_id=tid, title=badged_title))
+                with sqlite_session(DB_PATH, timeout=15.0) as conn:
+                    conn.execute(
+                        "UPDATE telegram_group_topics SET topic_title = ? WHERE chat_id = ? AND topic_id = ?",
+                        (badged_title, int(target_chat_id), tid),
+                    )
 
     if failed_cnt == 0 and tid > 1 and os.getenv("AUTO_CLOSE_TOPICS", "false").strip().lower() in ("true", "1", "yes"):
         await set_forum_topic_closed(bot_token, user_client, target_chat_id, tid, closed=True)
@@ -995,7 +1113,9 @@ class DeepClonerEngine:
         target_chat_id: int,
         target_topic_id: int,
         topic_title: str = "Topic",
-        progress_callback = None
+        progress_callback = None,
+        resume_min_id: Optional[int] = None,
+        per_topic_job: bool = False,
     ) -> Tuple[int, int]:
         """
         Clones all messages from a single topic in source group to target topic.
@@ -1003,6 +1123,8 @@ class DeepClonerEngine:
         """
         cloned_count = 0
         total_count = 0
+        topic_start_t = asyncio.get_event_loop().time()
+        self._last_topic_stats = {"cloned": 0, "videos": 0, "documents": 0, "photos": 0, "bytes": 0, "elapsed_sec": 0}
 
         try:
             src_peer = await _safe_resolve_entity(user_client, source_chat_id)
@@ -1011,24 +1133,24 @@ class DeepClonerEngine:
             logger.error(f"Failed resolving entities for {source_chat_id} -> {target_chat_id}: {e}")
             return 0, 0
 
-
-        total_count = 0
-        cloned_count = 0
         last_progress_time = asyncio.get_event_loop().time()
         reply_to_filter = source_topic_id if source_topic_id > 0 else None
         vrob = VirtualReorderBuffer(capacity=16)
-        # Purge stale temp cache
+        # Purge stale temp cache strictly for this job_id (never wipe concurrent jobs)
         with suppress(Exception):
             import tempfile
-            stale_dir = Path(tempfile.gettempdir()) / "kindsync_clone_cache"
+            stale_dir = Path(tempfile.gettempdir()) / "kindsync_clone_cache" / f"job_{job_id or 0}"
             if stale_dir.exists():
                 for sf in stale_dir.glob("*"):
                     with suppress(Exception): sf.unlink()
 
         try:
             _poll_idx = 0
-            _resume_job = await asyncio.to_thread(get_clone_job, job_id) if job_id else None
-            _resume_min_id = int((_resume_job or {}).get("last_msg_id") or 0)
+            if resume_min_id is not None:
+                _resume_min_id = int(resume_min_id or 0)
+            else:
+                _resume_job = await asyncio.to_thread(get_clone_job, job_id) if job_id else None
+                _resume_min_id = int((_resume_job or {}).get("last_msg_id") or 0)
             async for msg in user_client.iter_messages(src_peer, reply_to=reply_to_filter, min_id=_resume_min_id, reverse=True):
                 _poll_idx += 1
                 if _poll_idx % 5 == 1:
@@ -1074,47 +1196,63 @@ class DeepClonerEngine:
                                     break
 
                         raw_text = (msg.text or "").strip()
+                        _is_webpage_or_empty = isinstance(msg.media, (MessageMediaWebPage, MessageMediaEmpty, MessageMediaUnsupported))
+                        _is_non_file_media = isinstance(
+                            msg.media,
+                            (MessageMediaPoll, MessageMediaGeo, MessageMediaGeoLive, MessageMediaVenue, MessageMediaContact, MessageMediaDice),
+                        )
+                        _has_real_media = bool(msg.media) and not _is_webpage_or_empty
                         cleaned_caption = clean_cloned_caption(
                             raw_text=raw_text,
                             orig_filename=orig_filename,
                             topic_title=topic_title,
-                            is_media=bool(msg.media)
+                            is_media=_has_real_media
                         )
                         dest_thread = target_topic_id if target_topic_id and target_topic_id > 1 else None
                         reply_hdr = dest_thread
 
                         sent_media_msg = None
-                        if msg.media:
+                        if _has_real_media:
                             thumb_to_attach = None
+                            _is_video_or_doc = bool(getattr(msg, "video", None) or getattr(msg, "document", None))
                             thumb_mode = os.getenv("THUMB_MODE", "custom").strip().lower()
-                            if thumb_mode == "custom":
+                            if thumb_mode == "custom" and _is_video_or_doc:
                                 for cand in [ROOT_DIR / "tg_thumb_cached.jpg", ROOT_DIR / "kind_doctor_thumb.jpg", ROOT_DIR / "assets" / "thumb.jpg", ROOT_DIR / "thumb.jpg"]:
                                     if cand.exists():
                                         thumb_to_attach = str(cand)
                                         break
                             tier1_success = False
                             file_size = getattr(msg, "file", None) and getattr(msg.file, "size", 0) or 0
-                            if not hasattr(self, "_is_premium"):
+                            if not hasattr(user_client, "_cached_is_premium"):
                                 try:
                                     me_acc = await user_client.get_me()
-                                    self._is_premium = bool(getattr(me_acc, "premium", False))
+                                    user_client._cached_is_premium = bool(getattr(me_acc, "premium", False))
                                 except Exception:
-                                    self._is_premium = False
-                            _max_allowed = (4000 if self._is_premium else 2000) * 1024 * 1024
+                                    user_client._cached_is_premium = False
+                            _is_prem = bool(user_client._cached_is_premium)
+                            _max_allowed = (4000 if _is_prem else 2000) * 1024 * 1024
 
-                            if thumb_mode != "custom" or not thumb_to_attach or file_size > _max_allowed:
+                            if _is_non_file_media or thumb_mode != "custom" or not thumb_to_attach or file_size > _max_allowed:
                                 try:
                                     # Tier 1: Instant Server-Side Cloud Pointer Copy (0.15s, 0 bytes bandwidth, 0 disk/RAM)
                                     sent_media_msg = await user_client.send_file(
                                         tgt_peer,
                                         file=msg.media,
-                                        caption=cleaned_caption,
+                                        caption=cleaned_caption[:1024],
                                         reply_to=reply_hdr,
                                         parse_mode="md",
                                     )
                                     tier1_success = True
+                                except FloodWaitError:
+                                    raise
                                 except Exception as ex_fwd:
-                                    logger.info(f"Tier 1 copy failed for msg #{msg.id} ({ex_fwd}). Falling back to Tier 2 Protected Content Streamer...")
+                                    if _is_non_file_media:
+                                        logger.warning(f"Non-file media copy failed for msg #{msg.id}: {ex_fwd}")
+                                        if cleaned_caption and cleaned_caption.strip():
+                                            sent_media_msg = await user_client.send_message(tgt_peer, cleaned_caption, reply_to=reply_hdr, parse_mode="md")
+                                        tier1_success = True
+                                    else:
+                                        logger.info(f"Tier 1 copy failed for msg #{msg.id} ({ex_fwd}). Falling back to Tier 2 Protected Content Streamer...")
 
                             if not tier1_success:
 
@@ -1127,14 +1265,15 @@ class DeepClonerEngine:
                                 clean_doc_attrs = []
                                 if doc_attrs:
                                     for attr in doc_attrs:
-                                        if hasattr(attr, 'file_name') and attr.file_name:
-                                            attr.file_name = apply_anti_dmca_obfuscation(attr.file_name)
-                                        clean_doc_attrs.append(attr)
+                                        attr_copy = copy.copy(attr)
+                                        if hasattr(attr_copy, 'file_name') and attr_copy.file_name:
+                                            attr_copy.file_name = apply_anti_dmca_obfuscation(attr_copy.file_name)
+                                        clean_doc_attrs.append(attr_copy)
                                 else:
                                     clean_doc_attrs = None
-                                temp_dir = Path(tempfile.gettempdir()) / "kindsync_clone_cache"
+                                temp_dir = Path(tempfile.gettempdir()) / "kindsync_clone_cache" / f"job_{job_id or 0}"
                                 temp_dir.mkdir(parents=True, exist_ok=True)
-                                tmp_path = temp_dir / safe_name
+                                tmp_path = temp_dir / f"{msg.id}_{safe_name}"
 
                                 dl_start_t = asyncio.get_event_loop().time()
                                 last_cb_t = [0.0]
@@ -1190,7 +1329,7 @@ class DeepClonerEngine:
                                             part_paths = await asyncio.to_thread(split_file_for_telegram, Path(dl_res), 1900 * 1024 * 1024)
                                         try:
                                             for p_idx, p_file in enumerate(part_paths, start=1):
-                                                p_cap = f"🎬 **Part {p_idx}/{len(part_paths)}**\n\n{cleaned_caption}" if len(part_paths) > 1 else cleaned_caption
+                                                p_cap = (f"🎬 **Part {p_idx}/{len(part_paths)}**\n\n{cleaned_caption}" if len(part_paths) > 1 else cleaned_caption)[:1024]
                                                 p_name = p_file.name if len(part_paths) > 1 else safe_name
                                                 try:
                                                     uploaded_handle = await fast_upload(
@@ -1207,7 +1346,10 @@ class DeepClonerEngine:
                                                         thumb=thumb_to_attach,
                                                         attributes=clean_doc_attrs if len(part_paths) == 1 else None,
                                                         reply_to=reply_hdr,
+                                                        parse_mode="md",
                                                     )
+                                                except FloodWaitError:
+                                                    raise
                                                 except Exception as fe_up:
                                                     logger.warning("Fast upload encountered %s, falling back to standard send_file", fe_up)
                                                     sent_media_msg = await user_client.send_file(
@@ -1217,6 +1359,7 @@ class DeepClonerEngine:
                                                         thumb=thumb_to_attach,
                                                         attributes=clean_doc_attrs if len(part_paths) == 1 else None,
                                                         reply_to=reply_hdr,
+                                                        parse_mode="md",
                                                         progress_callback=_make_stream_cb("⬆️ Uploading")
                                                     )
                                         finally:
@@ -1236,11 +1379,19 @@ class DeepClonerEngine:
                                         if _MALLOC_TRIM_FN is not None:
                                             _MALLOC_TRIM_FN(0)
                         elif msg.text:
-                            await user_client.send_message(
-                                tgt_peer,
-                                cleaned_caption,
-                                reply_to=reply_hdr
-                            )
+                            if cleaned_caption and cleaned_caption.strip():
+                                await user_client.send_message(
+                                    tgt_peer,
+                                    cleaned_caption,
+                                    reply_to=reply_hdr,
+                                    parse_mode="md",
+                                )
+                            else:
+                                success = True
+                                break
+                        elif _is_webpage_or_empty:
+                            success = True
+                            break
                         
                         if sent_media_msg and getattr(sent_media_msg, "id", None):
                             with suppress(Exception):
@@ -1256,7 +1407,17 @@ class DeepClonerEngine:
                                     icon="🎬" if _itype == "video" else ("📑" if _itype == "document" else "🖼️"),
                                 )
 
+                        if _has_real_media:
+                            if getattr(msg, "video", None):
+                                self._last_topic_stats["videos"] += 1
+                            elif getattr(msg, "document", None):
+                                self._last_topic_stats["documents"] += 1
+                            elif getattr(msg, "photo", None):
+                                self._last_topic_stats["photos"] += 1
+                            self._last_topic_stats["bytes"] += int(getattr(getattr(msg, "file", None), "size", 0) or 0)
+
                         cloned_count += 1
+                        self._last_topic_stats["cloned"] = cloned_count
                         success = True
                         break
                     except FloodWaitError as fe:
@@ -1268,7 +1429,21 @@ class DeepClonerEngine:
 
                 if success:
                     # Update SQLite progress checkpoint non-blocking via thread
-                    await async_update_clone_job_progress(job_id, cloned_inc=1, last_msg_id=msg.id, status="running")
+                    await async_update_clone_job_progress(
+                        job_id,
+                        cloned_inc=1,
+                        last_msg_id=(0 if per_topic_job else msg.id),
+                        status="running",
+                    )
+                    if per_topic_job:
+                        await async_update_topic_clone_progress(
+                            job_id,
+                            source_topic_id,
+                            target_topic_id=target_topic_id,
+                            last_msg_id=msg.id,
+                            cloned_inc=1,
+                            status="running",
+                        )
 
                     # Send real-time telemetry callback
                     now_t = asyncio.get_event_loop().time()
@@ -1288,9 +1463,9 @@ class DeepClonerEngine:
 
         except Exception as ex_fetch:
             logger.error(f"Error iterating messages for topic {source_topic_id}: {ex_fetch}")
-            if total_count == 0 and cloned_count == 0:
-                raise RuntimeError(f"Failed to read source topic #{source_topic_id}: {ex_fetch}") from ex_fetch
+            raise RuntimeError(f"Failed to read source topic #{source_topic_id}: {ex_fetch}") from ex_fetch
 
+        self._last_topic_stats["elapsed_sec"] = int(max(0, asyncio.get_event_loop().time() - topic_start_t))
         return cloned_count, total_count
 
 
@@ -1300,7 +1475,8 @@ class DeepClonerEngine:
         user_id: int,
         source_chat_id: int,
         target_chat_id: int,
-        progress_updater = None
+        progress_updater = None,
+        user_client: Optional[TelegramClient] = None,
     ):
         """
         Full Autonomous Group Cloner:
@@ -1309,12 +1485,35 @@ class DeepClonerEngine:
         3. Copies all 200,000+ messages across all topics in stream batches with 0 forward tags.
         """
         logger.info(f"🚀 Starting Full Deep Clone Job #{job_id} for source {source_chat_id} -> {target_chat_id}")
-        
-        user_client, _ = await get_vault_client_for_target(preferred_user_id=user_id)
+        owns_client = user_client is None
+        if user_client is None:
+            user_client, _ = await get_vault_client_for_target(preferred_user_id=user_id)
         if not user_client:
             err = "No authorized MTProto client available. Use /connect first."
             update_clone_job_progress(job_id, status="failed", error_msg=err)
             raise RuntimeError(err)
+
+        try:
+            return await self._clone_entire_group_impl(
+                job_id=job_id,
+                user_client=user_client,
+                source_chat_id=source_chat_id,
+                target_chat_id=target_chat_id,
+                progress_updater=progress_updater,
+            )
+        finally:
+            if owns_client:
+                with suppress(Exception):
+                    await user_client.disconnect()
+
+    async def _clone_entire_group_impl(
+        self,
+        job_id: int,
+        user_client: TelegramClient,
+        source_chat_id: int,
+        target_chat_id: int,
+        progress_updater = None,
+    ):
 
         try:
             src_peer = await _safe_resolve_entity(user_client, source_chat_id)
@@ -1383,15 +1582,23 @@ class DeepClonerEngine:
                 logger.info(f"🛑 Deep clone job #{job_id} stopped.")
                 return grand_total_cloned, total_topics
 
+            tp = await asyncio.to_thread(get_topic_clone_progress, job_id, src_top_id)
+            if tp and tp.get("status") == "completed":
+                grand_total_cloned += int(tp.get("cloned_messages") or 0)
+                update_clone_job_progress(job_id, completed_topics=topic_idx)
+                continue
+
             update_clone_job_progress(job_id, current_topic_title=src_top_title, completed_topics=topic_idx - 1)
 
             # Auto-create or resolve matching topic in target group
-            target_topic_id = await get_or_create_target_topic(
-                self.bot_token,
-                user_client,
-                target_chat_id,
-                src_top_title
-            )
+            target_topic_id = int(tp.get("target_topic_id") or 0) if tp else 0
+            if target_topic_id <= 0:
+                target_topic_id = await get_or_create_target_topic(
+                    self.bot_token,
+                    user_client,
+                    target_chat_id,
+                    src_top_title
+                )
 
             # Define topic-level live progress callback
             async def _topic_prog_cb(top_name, cur_m, tot_m, top_cloned, file_name=None, cur_bytes=0, tot_bytes=0, phase="⚡ Processing", start_t=None,
@@ -1426,6 +1633,7 @@ class DeepClonerEngine:
                         f"<i>(Aap jab chahe <code>/stopclone {job_id}</code> bhej kar pause/stop kar sakte hain).</i>"
                     )
 
+            topic_resume_min_id = int((tp or {}).get("last_msg_id") or 0)
             cloned_in_topic, _ = await self.clone_topic_stream(
                 job_id=job_id,
                 user_client=user_client,
@@ -1434,16 +1642,26 @@ class DeepClonerEngine:
                 target_chat_id=target_chat_id,
                 target_topic_id=target_topic_id,
                 topic_title=src_top_title,
-                progress_callback=_topic_prog_cb
+                progress_callback=_topic_prog_cb,
+                resume_min_id=topic_resume_min_id,
+                per_topic_job=True,
             )
 
+            await async_update_topic_clone_progress(
+                job_id,
+                src_top_id,
+                target_topic_id=target_topic_id,
+                status="completed",
+            )
+
+            topic_stats = dict(getattr(self, "_last_topic_stats", None) or {"cloned": cloned_in_topic})
             await publish_topic_summary_and_index(
                 bot_token=self.bot_token,
                 user_client=user_client,
                 target_chat_id=target_chat_id,
                 target_topic_id=target_topic_id,
                 topic_title=src_top_title,
-                stats={"cloned": cloned_in_topic},
+                stats=topic_stats,
                 post_summary=(cloned_in_topic > 0),
                 update_index=True,
             )

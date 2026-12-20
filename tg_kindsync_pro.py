@@ -447,7 +447,7 @@ def acquire_instance_lock():
                         try:
                             proc = psutil.Process(pid)
                             cmd = " ".join(proc.cmdline()).lower()
-                            if "python" in proc.name().lower() and ("main.py" in cmd or "tg_kind_mode" in cmd):
+                            if "python" in proc.name().lower() and ("main.py" in cmd or "tg_kindsync_pro" in cmd):
                                 console.print(f"\n[bold yellow]⚠️ Existing background instance detected (PID: {pid}). Reclaiming control...[/]")
                                 try:
                                     proc.terminate()
@@ -1584,17 +1584,18 @@ class StateManager:
                     if not hasattr(self, 'topic_watermarks'): self.topic_watermarks = {}
                     self.topic_watermarks[tkey] = {"max_id": row[0]}
                     return row[0]
-            # 2. Bulletproof Fallback: check forwarded table directly (guarantees resume even after abrupt kill/crash)
-            async with self.db.execute("""
-                SELECT MAX(msg_id) FROM forwarded 
-                WHERE source_chat=? AND target_chat=? AND target_topic=?
-            """, (str(source_chat), str(target_chat), int(target_topic or 0))) as cursor:
-                fwd_row = await cursor.fetchone()
-                if fwd_row and fwd_row[0]:
-                    max_fwd = int(fwd_row[0])
-                    if not hasattr(self, 'topic_watermarks'): self.topic_watermarks = {}
-                    self.topic_watermarks[tkey] = {"max_id": max_fwd}
-                    return max_fwd
+            # 2. Bulletproof Fallback: check forwarded table directly when target_topic > 0 (unique topic) or source_topic == 0
+            if int(source_topic or 0) == 0 or int(target_topic or 0) > 0:
+                async with self.db.execute("""
+                    SELECT MAX(msg_id) FROM forwarded 
+                    WHERE source_chat=? AND target_chat=? AND target_topic=?
+                """, (str(source_chat), str(target_chat), int(target_topic or 0))) as cursor:
+                    fwd_row = await cursor.fetchone()
+                    if fwd_row and fwd_row[0]:
+                        max_fwd = int(fwd_row[0])
+                        if not hasattr(self, 'topic_watermarks'): self.topic_watermarks = {}
+                        self.topic_watermarks[tkey] = {"max_id": max_fwd}
+                        return max_fwd
         return 0
 
     async def update_topic_watermark(self, source_chat, source_topic, target_chat, target_topic, max_id, completed_files=0, total_files=0, is_finished=False):
@@ -1602,11 +1603,14 @@ class StateManager:
         if not hasattr(self, 'topic_watermarks'): self.topic_watermarks = {}
         curr = self.topic_watermarks.get(tkey, {})
         new_max = max(curr.get("max_id", 0), int(max_id or 0))
+        merged_completed = completed_files or curr.get("completed_files", 0)
+        merged_total = total_files or curr.get("total_files", 0)
+        merged_finished = bool(is_finished or curr.get("is_finished", False))
         self.topic_watermarks[tkey] = {
             "max_id": new_max,
-            "completed_files": completed_files or curr.get("completed_files", 0),
-            "total_files": total_files or curr.get("total_files", 0),
-            "is_finished": is_finished or curr.get("is_finished", False)
+            "completed_files": merged_completed,
+            "total_files": merged_total,
+            "is_finished": merged_finished,
         }
         async with self.db_lock:
             try:
@@ -1614,13 +1618,14 @@ class StateManager:
                     INSERT OR REPLACE INTO topic_watermarks
                     (source_chat, source_topic, target_chat, target_topic, max_id, completed_files, total_files, is_finished, updated_at)
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """, (str(source_chat), int(source_topic or 0), str(target_chat), int(target_topic or 0), new_max, completed_files, total_files, 1 if is_finished else 0, time.time()))
+                """, (str(source_chat), int(source_topic or 0), str(target_chat), int(target_topic or 0), new_max, merged_completed, merged_total, 1 if merged_finished else 0, time.time()))
                 await self.db.commit()
             except Exception as e:
                 logger.error(f"Failed to persist topic watermark: {e}")
 
     async def mark_completed(self, source_chat, msg_id, target_chat, target_topic=0, source_topic=0):
         key = self._key(source_chat, msg_id, target_chat, target_topic)
+        self.inflight.discard(key)
         self.ram_cache.add(key)
         await self.write_queue.put(key)
         c_key = str(source_chat)
@@ -3259,6 +3264,7 @@ class MemoryStreamer:
                         yield chk
 
                 stream = _get_download_stream()
+                md5_hasher = None if is_big else hashlib.md5()
 
                 if size >= 2 * 1024 * 1024 and attempt == 0:
                     try:
@@ -3269,63 +3275,71 @@ class MemoryStreamer:
                     except Exception as ue:
                         uploader = None
 
-                async for chunk in stream:
-                    if stop_event.is_set(): raise asyncio.CancelledError()
-                    if not chunk: continue
-                    buffer.extend(chunk)
-                    self.metrics["bytes_downloaded"] += len(chunk)
+                try:
+                    async for chunk in stream:
+                        if stop_event.is_set(): raise asyncio.CancelledError()
+                        if not chunk: continue
+                        if md5_hasher is not None:
+                            md5_hasher.update(chunk)
+                        buffer.extend(chunk)
+                        self.metrics["bytes_downloaded"] += len(chunk)
 
-                    # STRICT MEMORY BACKPRESSURE: Max 4 chunks (2MB) in RAM
-                    while len(buffer) >= 4 * UP_CHUNK_SIZE:
-                        if uploader:
+                        # STRICT MEMORY BACKPRESSURE: Max 4 chunks (2MB) in RAM
+                        while len(buffer) >= 4 * UP_CHUNK_SIZE:
+                            if uploader:
+                                payload = bytes(buffer[:UP_CHUNK_SIZE])
+                                del buffer[:UP_CHUNK_SIZE]
+                                await uploader.upload_part(payload)
+                                part_idx += 1
+                                uploaded_bytes += len(payload)
+                                self.metrics["bytes_uploaded"] += len(payload)
+                                if self.ui_callback:
+                                    self.ui_callback(name, min(size, uploaded_bytes), size)
+                            elif in_flight:
+                                await drain_one(in_flight, task_sizes)
+                            else:
+                                break
+                            if stop_event.is_set(): raise asyncio.CancelledError()
+
+                        if not hasattr(self, "_last_pause_chk") or time.monotonic() - getattr(self, "_last_pause_chk", 0.0) >= 1.5:
+                            self._last_pause_chk = time.monotonic()
+                            ctrl_p = Path(__file__).resolve().parent / "engine_control.json"
+                            if ctrl_p.exists():
+                                with suppress(Exception):
+                                    with open(ctrl_p, "r", encoding="utf-8") as cf:
+                                        if json.load(cf).get("paused", False):
+                                            while not stop_event.is_set():
+                                                await asyncio.sleep(1.0)
+                                                with suppress(Exception):
+                                                    with open(ctrl_p, "r", encoding="utf-8") as cf2:
+                                                        if not json.load(cf2).get("paused", False):
+                                                            break
+
+                        while len(buffer) >= UP_CHUNK_SIZE:
                             payload = bytes(buffer[:UP_CHUNK_SIZE])
                             del buffer[:UP_CHUNK_SIZE]
-                            await uploader.upload_part(payload)
-                            part_idx += 1
-                            uploaded_bytes += len(payload)
-                            self.metrics["bytes_uploaded"] += len(payload)
-                            if self.ui_callback:
-                                self.ui_callback(name, min(size, uploaded_bytes), size)
-                        else:
-                            await drain_one(in_flight, task_sizes)
-                        if stop_event.is_set(): raise asyncio.CancelledError()
+                            if uploader:
+                                await uploader.upload_part(payload)
+                                part_idx += 1
+                                uploaded_bytes += len(payload)
+                                self.metrics["bytes_uploaded"] += len(payload)
+                                if self.ui_callback:
+                                    self.ui_callback(name, min(size, uploaded_bytes), size)
+                            else:
+                                t = asyncio.create_task(self._send_chunk(client, file_id, part_idx, total_parts, payload, is_big))
+                                in_flight.add(t)
+                                task_sizes[t] = len(payload)
+                                part_idx += 1
 
-                    if not hasattr(self, "_last_pause_chk") or time.monotonic() - getattr(self, "_last_pause_chk", 0.0) >= 1.5:
-                        self._last_pause_chk = time.monotonic()
-                        ctrl_p = Path("engine_control.json")
-                        if ctrl_p.exists():
-                            with suppress(Exception):
-                                with open(ctrl_p, "r", encoding="utf-8") as cf:
-                                    if json.load(cf).get("paused", False):
-                                        while not stop_event.is_set():
-                                            await asyncio.sleep(1.0)
-                                            with suppress(Exception):
-                                                with open(ctrl_p, "r", encoding="utf-8") as cf2:
-                                                    if not json.load(cf2).get("paused", False):
-                                                        break
-
-                    while len(buffer) >= UP_CHUNK_SIZE:
-                        payload = bytes(buffer[:UP_CHUNK_SIZE])
-                        del buffer[:UP_CHUNK_SIZE]
-                        if uploader:
-                            await uploader.upload_part(payload)
-                            part_idx += 1
-                            uploaded_bytes += len(payload)
-                            self.metrics["bytes_uploaded"] += len(payload)
-                            if self.ui_callback:
-                                self.ui_callback(name, min(size, uploaded_bytes), size)
-                        else:
-                            t = asyncio.create_task(self._send_chunk(client, file_id, part_idx, total_parts, payload, is_big))
-                            in_flight.add(t)
-                            task_sizes[t] = len(payload)
-                            part_idx += 1
-
-                            # Dynamic Cruise Control Parallelism (starts high at 32-40, scales dynamically with smart brake)
-                            concurrency = GLOBAL_CRUISE_CONTROLLER.get_concurrency()
-                            while len(in_flight) >= concurrency:
-                                await drain_one(in_flight, task_sizes)
+                                # Dynamic Cruise Control Parallelism (starts high at 32-40, scales dynamically with smart brake)
                                 concurrency = GLOBAL_CRUISE_CONTROLLER.get_concurrency()
-                        await asyncio.sleep(0)
+                                while len(in_flight) >= concurrency:
+                                    await drain_one(in_flight, task_sizes)
+                                    concurrency = GLOBAL_CRUISE_CONTROLLER.get_concurrency()
+                            await asyncio.sleep(0)
+                finally:
+                    with suppress(Exception):
+                        await stream.aclose()
 
                 if buffer:
                     payload = bytes(buffer)
@@ -3353,7 +3367,7 @@ class MemoryStreamer:
                     clean_memory_after_transfer()
                 if is_big:
                     return InputFileBig(id=file_id, parts=part_idx, name=name)
-                return InputFile(id=file_id, parts=part_idx, name=name, md5_checksum="")
+                return InputFile(id=file_id, parts=part_idx, name=name, md5_checksum=(md5_hasher.hexdigest() if md5_hasher else ""))
 
             except (FileReferenceExpiredError, RPCError, Exception) as e:
                 if isinstance(e, asyncio.CancelledError) or stop_event.is_set():
@@ -4779,7 +4793,12 @@ class TerminalPlatform:
             }
             with open(tmp_file, "w", encoding="utf-8") as f:
                 json.dump(data, f)
-            os.replace(tmp_file, telem_file)
+            for _rep_try in range(3):
+                try:
+                    os.replace(tmp_file, telem_file)
+                    break
+                except PermissionError:
+                    time.sleep(0.02)
         except Exception:
             pass
 

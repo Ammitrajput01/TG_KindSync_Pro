@@ -36,7 +36,12 @@ def test_handle_chat_join_request_dispatch():
         }
 
         mock_session = MagicMock()
-        await daemon._handle_chat_join_request(mock_session, join_req)
+        from devi.operator.osint_resolver import osint_resolver
+        with (
+            patch.object(osint_resolver, "fetch_live_sangmata_history", new=AsyncMock(return_value=None)),
+            patch.object(osint_resolver, "probe_cross_platform_username", new=AsyncMock(return_value={})),
+        ):
+            await daemon._handle_chat_join_request(mock_session, join_req)
 
         # Master admins should receive the join request alert
         assert daemon._send_message.call_count >= len(daemon.master_admin_ids)

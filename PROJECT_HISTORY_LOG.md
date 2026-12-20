@@ -2,6 +2,51 @@
 
 This log permanently documents root causes, architectural patterns, historical bugs, and applied fixes across all systems.
 
+## 📅 Log Entry: Friday, 18 December 2026 | 02:45 PM IST
+
+### 127. Local Upgrades & Remaining Audit Fixes (Not Yet Deployed to VPS)
+* **Applied Fixes & Upgrades (Local Workspace Only — VPS Untouched)**:
+  1. **Process Separation & Status Commands (`devi/operator/telegram_bot.py`)**: Added dedicated `/fwstatus` (`TG_KindSync Forwarder` telemetry), `/botstatus` (`KindDoc Bot`), `/ytstatus` (live YouTube download/upload progress), and `/allstatus` (clearly labeled dual-engine view).
+  2. **YouTube Live Visuals & Playlist SQLite Checkpoint (`devi/operator/media_downloader.py`, `devi/operator/telegram_bot.py`)**: Wired `yt-dlp` `progress_hooks` + `fast_upload` `progress_callback` into `3.5s`-throttled live `[bar] % | MB/s | ETA` Telegram updates, and added `telegram_yt_playlist_jobs` per-video checkpointing. Restored truncated `/newtopic`–`/ytdl` `top_card` block in `telegram_bot.py`.
+  3. **Samsung Device Fingerprint (`devi/operator/session_vault.py`)**: Added `device_model="Samsung Galaxy S24 Ultra"`, `system_version="Android 14"`, `app_version="10.14.5"` to `TelegramClient` connections.
+  4. **Dashboard, Launchers & Tests (`devi/dashboard/web_app.py`, `web_dashboard.py`, `1_START_PRO.bat`, `deploy/Dockerfile`, `tests/`)**: Fixed `web_app.py` regex template rendering + XSS escaping + `ValueError` 400 guard; ensured `telegram_forward_routes` table creation in `_create_forward_route`; fixed `1_START_PRO.bat` setup path and `Dockerfile` `--live` CMD; added `@pytest.mark.asyncio` to 3 async test suites.
+* **Local Verification**: `pytest` on 5 updated suites (`26 passed`) and `tests/run_all_tests.py` (`17 PASSED | 0 FAILED`).
+
+## 📅 Log Entry: Friday, 18 December 2026 | 01:38 PM IST
+
+### 126. Wired `http_chunk_size=10MB`, `max_playlist_items=200`, and `>2GB/>4GB` Auto-Splitter into YouTube Playlist Uploader
+* **Forensic Root Causes**:
+  1. Long marathon lectures (7–8.5 hours) in YouTube playlists can exceed Telegram's `2GB` (free) / `4GB` (Premium) upload limit, and `telegram_bot.py` playlist uploader lacked `split_file_for_telegram()` + `max_playlist_items=200`.
+  2. `yt-dlp` progressive downloads over WARP could be throttled without `http_chunk_size=10MB`.
+* **Applied Fixes**:
+  - `devi/operator/media_downloader.py`: Added `opts["http_chunk_size"] = 10 * 1024 * 1024` in `download_single_media()`.
+  - `devi/operator/telegram_bot.py`: Increased `max_playlist_items=200` and wired Premium-aware `4GB/2GB` `split_file_for_telegram()` + temp part cleanup in `_process_media_upload_task()`.
+
+## 📅 Log Entry: Friday, 18 December 2026 | 11:32 AM IST
+
+### 125. Fixed YouTube Playlist Bot-Block on Oracle VPS (`tg-warp-proxy` + `media_downloader.py` + `telegram_bot.py`)
+* **Forensic Root Causes**:
+  1. Oracle Cloud VPS IP (`130.210.1.32`) triggered YouTube's `Sign in to confirm you're not a bot` across unauthenticated clients and rotated `cookies.txt`, while `YTDLP_NO_PLUGINS=1` disabled `bgutil-ytdlp-pot-provider`.
+  2. `aria2c` external downloader does not support `socks5://` proxies, and `_process_media_upload_task` lacked zero-entry guard, live per-item playlist progress updates, and Bot API -> MTProto fallback for `<=45MB` items.
+* **Applied Fixes**:
+  - **VPS (`130.210.1.32`)**: Installed `wgcf` + `wireproxy` (`tg-warp-proxy.service` on `127.0.0.1:40000`, zero impact on global routing or `tg-forwarder`) + `bgutil-ytdlp-pot-provider` Deno runtime.
+  - `devi/operator/media_downloader.py`: Auto-routes `yt-dlp` through `socks5://127.0.0.1:40000` with `source_address="0.0.0.0"` (`-4`), disables `aria2c` when using SOCKS5 (using `concurrent_fragment_downloads=8` instead), unwraps `oauth2` without killing `bgutil` PO-token plugins, and fixes `download_direct_file` wall-clock timestamp.
+  - `devi/operator/telegram_bot.py`: Added zero-entry guard, live `Downloading/Uploading (i/N)` playlist progress updates, and MTProto `fast_upload` fallback if Bot API fails for `<=45MB` playlist items.
+
+## 📅 Log Entry: Saturday, 12 December 2026 | 04:15 PM IST
+
+### 124. A-to-Z Audit Fixes: Group Clone Per-Topic Checkpoint Isolation, Auto-Resume Tuple/Signature Fix, SQLite Connection Leak Fix & Transfer Hardening
+* **Forensic Root Causes**:
+  1. **`My Backup` Empty Topics (`devi/operator/deep_cloner.py`)**: `clone_entire_group()` reused one `job_id` across all topics while `clone_topic_stream()` read `telegram_clone_jobs.last_msg_id` as `min_id`. Topic 2 (`1. General Chat`) advanced `last_msg_id` to `8849`, causing Topics 3–27 (`msg.id <= 8849`) to return 0 messages and auto-close in 3–4 seconds. `AUTO_CLOSE_TOPICS` also closed topics immediately on creation, Tier 2 omitted `parse_mode="md"`, `MessageMediaWebPage`/`Poll`/`Geo` hit `Download returned empty`, and concurrent jobs wiped `/tmp/kindsync_clone_cache/*`.
+  2. **`Job #4926` Auto-Resume Crash (`devi/operator/telegram_bot.py`)**: `_auto_resume_interrupted_clones()` called `.get('cloned', 0)` on the `(cloned_count, total_count)` tuple returned by `clone_topic_stream()`, and passed unsupported `user_client` without `user_id` to `clone_entire_group()`. Also `/clone` tasks had no names (breaking `/stopclone`), `/clonetopic` had callback signature mismatch + missing completion status, and `_save_topic_item()` used plain `INSERT` causing `UNIQUE constraint failed` log spam.
+  3. **SQLite Connection Leaks (`devi/memory/sqlite_factory.py`, `devi/operator/telegram_bot.py`)**: `with conn:` in Python `sqlite3` only commits/rolls back without closing handles, and `PRAGMA journal_mode=WAL` ran on every open.
+  4. **`tg_kindsync_pro.py` & `fast_transfer.py`**: `update_topic_watermark()` persisted raw `0` defaults instead of merged counts; `get_topic_watermark()` collided across topics when `target_topic=0`; `MemoryStreamer` lacked stream `.aclose()` and had a latent empty-`in_flight` loop; `DownloadSender`/`UploadSender` lacked `asyncio.wait_for` timeout and `FloodWaitError` retry.
+  5. **Dashboard, Sentinel & Launchers (`web_dashboard.py`, `web/static/js/dashboard.js`, `sentinel_observer.py`, `.bat`)**: Fixed `aiohttp` `ClientTimeout` in OpenFDA lookup, shebang line order, RBAC admin prefixes, `escapeHtml` single-quote escaping, `sentinel_observer` over-broad `"tg_kindsync"` process match & WAL unlinking, and missing `scp` files in `1_SYNC_AND_START_MY_ORACLE.bat`.
+* **Applied Fixes**:
+  - `devi/operator/deep_cloner.py`: Added `telegram_clone_topic_progress` table + per-topic `resume_min_id` / `per_topic_job=True` isolation, `MessageMediaWebPage`/`Poll`/`Geo` handling, per-job temp dir, Tier 2 `parse_mode="md"`, `copy.copy(attr)`, `_bot_api_chat_id`, real topic stats, and `user_client` cleanup.
+  - `devi/operator/telegram_bot.py`: Fixed `_auto_resume_interrupted_clones` tuple unpacking & `clone_entire_group` signature, `_AutoCloseSQLiteConn` + one-time WAL, `ON CONFLICT DO UPDATE` in `_save_topic_item`, named `/clone` tasks & exact `/stopclone` match, `/clonetopic` lifecycle, and `/ytdl` `custom_topic_name` priority.
+  - `devi/memory/sqlite_factory.py`, `fast_transfer.py`, `tg_kindsync_pro.py`, `sentinel_observer.py`, `web_dashboard.py`, `web/static/js/dashboard.js`, `1_SYNC_AND_START_MY_ORACLE.bat`, `tools/CLONE_TO_KINDSYNC_FOLDER.bat`, `tests/test_deep_cloner.py`: Applied all corresponding fixes and added `test_group_clone_per_topic_resume_isolation`.
+
 ## 📅 Log Entry: Thursday, 10 December 2026 | 12:08 AM IST
 
 ### 123. Added Automatic `/clone` Job Auto-Resume on Bot Restart & Fixed `tg-study-cloner.service` Restart Loop
@@ -5037,4 +5082,30 @@ This log permanently documents root causes, architectural patterns, historical b
   - `deploy/tg-study-cloner.service`
   - `tests/test_student_request_and_security.py`
   - `tests/test_strip_google_url.py`
+  - `PROJECT_HISTORY_LOG.md`
+
+
+---
+
+## 📅 Log Entry: Sunday, 20 December 2026 | 06:50 PM
+
+### 58. `fast_transfer.py` Per-Chunk Socket Auto-Reconnect, YouTube Lookahead Pipelining & `free_ai_hub` NoneType Guard
+* **Root Cause & Symptoms**:
+  1. `fast_transfer.py` (`DownloadSender.next()` & `UploadSender._next()`) only caught `FloodWaitError`, so transient Telegram DC socket drops (`ConnectionError`, `TimeoutError`, `OSError`, `ValueError: Request was unsuccessful 6 time(s)`) killed mid-transfer chunks and produced `RETRY NEEDED` in `BE Mine` cloning summaries.
+  2. `.agents/free_ai_hub/client.py` (`benchmark_provider`) called `res.text.strip()` without guarding `res.text is None`, crashing health checks on reasoning/OpenRouter empty-content responses.
+  3. YouTube playlist uploader in `devi/operator/telegram_bot.py` downloaded lecture `N+1` serially after lecture `N` upload completed, leaving idle download wait time between lectures.
+* **Permanent Fixes Implemented**:
+  1. Extracted shared `_call_with_reconnect(...)` helper in `fast_transfer.py` wired into both `DownloadSender` and `UploadSender` (`reconnect_fn=self._create_sender`) with `4`-attempt backoff and clean socket disconnect/re-creation on `(ConnectionError, TimeoutError, asyncio.TimeoutError, OSError, ValueError)`.
+  2. Fixed `.agents/free_ai_hub/client.py` to use `(res.text or "").strip()`.
+  3. Added disk-guarded (`>= 4 GB` free) Lookahead N+1 Prefetch in `devi/operator/telegram_bot.py` `_process_media_upload_task` playlist loop (strict `1 -> 2 -> 3` upload order preserved, orphan prefetch cleanup in `finally`), keeping default `best` / `1080p` Max Available quality + manual chooser intact.
+* **Verification & Results**:
+  - `.venv\Scripts\python.exe -m py_compile fast_transfer.py .agents\free_ai_hub\client.py devi\operator\telegram_bot.py`: **PASSED**.
+  - `.venv\Scripts\python.exe -m pytest tests/test_fast_transfer_reconnect.py -v`: **3 / 3 PASSED**.
+  - `.venv\Scripts\python.exe tests/run_all_tests.py`: **17 / 17 PASSED (0 FAILED)**.
+  - Deployment policy adhered to: All edits verified locally first; zero automatic `git push` or VPS deploy.
+* **Affected Files**:
+  - `fast_transfer.py`
+  - `.agents/free_ai_hub/client.py`
+  - `devi/operator/telegram_bot.py`
+  - `tests/test_fast_transfer_reconnect.py`
   - `PROJECT_HISTORY_LOG.md`

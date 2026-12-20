@@ -15,7 +15,7 @@ echo.
 pause
 
 echo [*] Copying files to C:\TG_KindSync_Pro (excluding .venv and git)...
-robocopy "%~dp0." "C:\TG_KindSync_Pro" /E /XD .venv .git __pycache__ .pytest_cache /XF *.pyc /R:1 /W:1
+robocopy "%~dp0.." "C:\TG_KindSync_Pro" /E /XD .venv .git __pycache__ .pytest_cache /XF *.pyc /R:1 /W:1
 echo.
 echo [OK] Workspace successfully mirrored to C:\TG_KindSync_Pro !
 echo.

@@ -27,7 +27,8 @@ import os
 import socket
 import time
 from pathlib import Path
-from typing import Optional, List, AsyncGenerator, Union, BinaryIO, Tuple
+from typing import Any, Awaitable, Callable, Optional, List, AsyncGenerator, Union, BinaryIO, Tuple
+from telethon.errors import FloodWaitError
 
 import telethon
 from telethon import utils, helpers, TelegramClient
@@ -65,6 +66,37 @@ TypeLocation = Union[
 ]
 
 
+async def _call_with_reconnect(
+    client: TelegramClient,
+    sender: MTProtoSender,
+    request: Any,
+    reconnect_fn: Optional[Callable[[], Awaitable[MTProtoSender]]] = None,
+    timeout: float = 45.0,
+    max_attempts: int = 4,
+) -> Tuple[Any, MTProtoSender]:
+    """Execute a single MTProto chunk call with FloodWait sleep and socket auto-reconnect."""
+    cur_sender = sender
+    for attempt in range(max_attempts):
+        try:
+            result = await asyncio.wait_for(client._call(cur_sender, request), timeout=timeout)
+            return result, cur_sender
+        except FloodWaitError as fe:
+            if attempt >= max_attempts - 1:
+                raise
+            await asyncio.sleep(fe.seconds + 1)
+        except (ConnectionError, TimeoutError, asyncio.TimeoutError, OSError, ValueError):
+            if attempt >= max_attempts - 1:
+                raise
+            try:
+                await cur_sender.disconnect()
+            except Exception:
+                pass
+            await asyncio.sleep(min(1.5 * (attempt + 1), 5.0))
+            if reconnect_fn is not None:
+                cur_sender = await reconnect_fn()
+    raise ConnectionError("MTProto chunk call failed after max reconnect attempts")
+
+
 class DownloadSender:
     """Manages an individual MTProtoSender connection for parallel chunk downloading."""
 
@@ -77,17 +109,21 @@ class DownloadSender:
         limit: int,
         stride: int,
         count: int,
+        reconnect_fn: Optional[Callable[[], Awaitable[MTProtoSender]]] = None,
     ) -> None:
         self.client = client
         self.sender = sender
         self.request = GetFileRequest(file, offset=offset, limit=limit)
         self.stride = stride
         self.remaining = count
+        self.reconnect_fn = reconnect_fn
 
     async def next(self) -> Optional[bytes]:
         if self.remaining <= 0:
             return None
-        result = await self.client._call(self.sender, self.request)
+        result, self.sender = await _call_with_reconnect(
+            self.client, self.sender, self.request, self.reconnect_fn
+        )
         self.remaining -= 1
         self.request.offset += self.stride
         return getattr(result, "bytes", b"")
@@ -124,6 +160,7 @@ class UploadSender:
         self.stride = stride
         self.previous: Optional[asyncio.Task] = None
         self.loop = loop
+        self.reconnect_fn: Optional[Callable[[], Awaitable[MTProtoSender]]] = None
 
     async def next(self, data: bytes) -> None:
         if self.previous:
@@ -132,7 +169,9 @@ class UploadSender:
 
     async def _next(self, data: bytes) -> None:
         self.request.bytes = data
-        await self.client._call(self.sender, self.request)
+        _, self.sender = await _call_with_reconnect(
+            self.client, self.sender, self.request, self.reconnect_fn
+        )
         self.request.file_part += self.stride
 
     async def wait_done(self) -> None:
@@ -234,7 +273,8 @@ class ParallelTransferrer:
 
         if not self.auth_key:
             cache_key = (id(self.client), int(self.dc_id))
-            lock = _DC_AUTH_LOCKS.setdefault(cache_key, asyncio.Lock())
+            lock_key = (id(self.loop), id(self.client), int(self.dc_id))
+            lock = _DC_AUTH_LOCKS.setdefault(lock_key, asyncio.Lock())
             async with lock:
                 cached = _DC_AUTH_CACHE.get(cache_key)
                 if cached and (time.monotonic() - cached[1]) < 300.0:
@@ -309,6 +349,7 @@ class ParallelTransferrer:
             part_size,
             stride,
             part_count,
+            reconnect_fn=self._create_sender,
         )
 
     async def download(
@@ -381,7 +422,7 @@ class ParallelTransferrer:
         stride: int,
     ) -> UploadSender:
         sender = await self._create_sender()
-        return UploadSender(
+        us = UploadSender(
             self.client,
             sender,
             file_id,
@@ -391,6 +432,8 @@ class ParallelTransferrer:
             stride,
             loop=self.loop,
         )
+        us.reconnect_fn = self._create_sender
+        return us
 
     async def init_upload(
         self,
@@ -519,8 +562,8 @@ async def fast_upload(
         else:
             file_size = 0
 
-    # Auto fallback for small files (< 2 MB)
-    if file_size > 0 and file_size < 2 * 1024 * 1024:
+    # Auto fallback for small (< 2 MB) or non-seekable zero-size streams
+    if file_size <= 0 or file_size < 2 * 1024 * 1024:
         try:
             return await client.upload_file(
                 f,

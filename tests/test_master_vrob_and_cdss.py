@@ -11,6 +11,7 @@ Verification Suite for:
 
 import asyncio
 import sys
+import pytest
 from pathlib import Path
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -27,6 +28,7 @@ from devi.operator.osint_resolver import (
 )
 
 
+@pytest.mark.asyncio
 async def test_monotonic_sequence_barrier_and_vrob():
     """Verify Tomasulo Monotonic Sequence Barrier guarantees strict FIFO order."""
     barrier = MonotonicSequenceBarrier(starting_ticket=1)
@@ -48,6 +50,7 @@ async def test_monotonic_sequence_barrier_and_vrob():
     assert committed_order == [1, 2, 3], f"Order violation: {committed_order}"
 
 
+@pytest.mark.asyncio
 async def test_virtual_reorder_buffer_capacity():
     """Verify VROB pipeline abstraction."""
     vrob = VirtualReorderBuffer(capacity=8)

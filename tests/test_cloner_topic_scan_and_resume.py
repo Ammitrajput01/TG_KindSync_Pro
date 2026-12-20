@@ -69,6 +69,9 @@ def test_auto_skip_chat_box_keywords():
     assert skipped_indices == [1, 3, 5], f"Expected topics 1, 3, 5 to be skipped, got {skipped_indices}"
     print("    [+] Chat topics accurately identified and auto-skipped!")
 
+import pytest
+
+@pytest.mark.asyncio
 async def test_sqlite_watermark_fallback_and_audit():
     print("[*] 3. Testing SQLite Watermark Fallback & Audit Reconciliation...")
     

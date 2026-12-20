@@ -105,14 +105,35 @@ API_HASH = os.getenv("API_HASH", "fef19b9b1434a3e66b009fd31053200b").strip()
 if not API_HASH or "hash" in API_HASH.lower():
     API_HASH = "fef19b9b1434a3e66b009fd31053200b"
 
+_BOT_WAL_INITIALIZED = False
+
+
+class _AutoCloseSQLiteConn(sqlite3.Connection):
+    """sqlite3.Connection subclass that commits/rolls back AND closes on `with` exit."""
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        try:
+            return super().__exit__(exc_type, exc_val, exc_tb)
+        finally:
+            try:
+                self.close()
+            except Exception:
+                pass
+
+
 def get_db_conn() -> sqlite3.Connection:
-    """Thread-safe, locked-resistant SQLite connection with 60s timeout, memory cache, and WAL pragma."""
-    conn = sqlite3.connect(DB_PATH, timeout=60.0)
-    conn.execute("PRAGMA journal_mode = WAL")
+    """Thread-safe, locked-resistant SQLite connection that auto-closes on `with` exit."""
+    global _BOT_WAL_INITIALIZED
+    conn = sqlite3.connect(DB_PATH, factory=_AutoCloseSQLiteConn, timeout=60.0)
+    if not _BOT_WAL_INITIALIZED:
+        try:
+            conn.execute("PRAGMA journal_mode = WAL")
+            _BOT_WAL_INITIALIZED = True
+        except Exception:
+            pass
     conn.execute("PRAGMA busy_timeout = 60000")
     conn.execute("PRAGMA synchronous = NORMAL")
-    conn.execute("PRAGMA mmap_size = 268435456")
-    conn.execute("PRAGMA cache_size = -64000")
+    conn.execute("PRAGMA mmap_size = 67108864")
+    conn.execute("PRAGMA cache_size = -16000")
     conn.execute("PRAGMA temp_store = MEMORY")
     return conn
 
@@ -1900,13 +1921,23 @@ class DeviTelegramBot:
             return False
 
     def _save_topic_item(self, chat_id: int, topic_id: int, title: str, msg_id: Optional[int] = None, custom_link: Optional[str] = None, icon: str = "🎬") -> int:
-        """Saves a lecture/file/item under a specific topic with auto-table self healing."""
+        """Saves or updates a lecture/file/item under a specific topic with auto-table self healing."""
+        sql = (
+            """
+            INSERT INTO telegram_topic_items (chat_id, topic_id, title, msg_id, custom_link, icon)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(chat_id, topic_id, msg_id) WHERE msg_id IS NOT NULL
+            DO UPDATE SET title = excluded.title, custom_link = COALESCE(excluded.custom_link, telegram_topic_items.custom_link), icon = excluded.icon
+            """
+            if msg_id is not None
+            else """
+            INSERT INTO telegram_topic_items (chat_id, topic_id, title, msg_id, custom_link, icon)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """
+        )
         try:
             with get_db_conn() as conn:
-                cur = conn.execute("""
-                    INSERT INTO telegram_topic_items (chat_id, topic_id, title, msg_id, custom_link, icon)
-                    VALUES (?, ?, ?, ?, ?, ?)
-                """, (chat_id, topic_id, title.strip(), msg_id, custom_link, icon))
+                cur = conn.execute(sql, (chat_id, topic_id, title.strip(), msg_id, custom_link, icon))
                 conn.commit()
                 return cur.lastrowid
         except Exception as e:
@@ -1914,10 +1945,7 @@ class DeviTelegramBot:
                 try:
                     self._init_db()
                     with get_db_conn() as conn:
-                        cur = conn.execute("""
-                            INSERT INTO telegram_topic_items (chat_id, topic_id, title, msg_id, custom_link, icon)
-                            VALUES (?, ?, ?, ?, ?, ?)
-                        """, (chat_id, topic_id, title.strip(), msg_id, custom_link, icon))
+                        cur = conn.execute(sql, (chat_id, topic_id, title.strip(), msg_id, custom_link, icon))
                         conn.commit()
                         return cur.lastrowid
                 except Exception:
@@ -2362,8 +2390,10 @@ class DeviTelegramBot:
                     if not u_cli:
                         logger.warning(f"Auto-resume Job #{jid}: no user session available.")
                         continue
-                    src_chat = j["source_chat"]
-                    tgt_chat = j["target_chat"]
+                    src_chat_raw = j["source_chat"]
+                    tgt_chat_raw = j["target_chat"]
+                    src_chat = int(src_chat_raw) if str(src_chat_raw).lstrip("-").isdigit() else src_chat_raw
+                    tgt_chat = int(tgt_chat_raw) if str(tgt_chat_raw).lstrip("-").isdigit() else tgt_chat_raw
                     src_top = int(j.get("source_topic_id") or 0)
                     tgt_top = int(j.get("target_topic_id") or 0)
                     p_chat = int(j.get("progress_chat_id") or tgt_chat)
@@ -2377,26 +2407,28 @@ class DeviTelegramBot:
                     if j.get("job_type") == "topic" or tgt_top > 0:
                         real_title = j.get("current_topic_title") or await resolve_source_topic_title(u_cli, src_chat, src_top)
                         res = await engine.clone_topic_stream(
+                            job_id=jid,
                             user_client=u_cli,
                             source_chat_id=src_chat,
-                            target_chat_id=tgt_chat,
                             source_topic_id=src_top,
+                            target_chat_id=tgt_chat,
                             target_topic_id=tgt_top,
                             topic_title=real_title,
-                            job_id=jid,
                         )
+                        cloned_cnt = res[0] if isinstance(res, (tuple, list)) else (res.get("cloned", 0) if isinstance(res, dict) else int(res or 0))
                         await asyncio.to_thread(update_clone_job_progress, jid, status="completed", completed_topics=1)
                         await self._send_message(
                             session, p_chat,
-                            f"✅ <b>Auto-Resumed Clone Job #{jid} Completed!</b> ({res.get('cloned', 0)} new items synced)",
+                            f"✅ <b>Auto-Resumed Clone Job #{jid} Completed!</b> ({cloned_cnt} new items synced)",
                             message_thread_id=p_thread
                         )
                     else:
                         await engine.clone_entire_group(
-                            user_client=u_cli,
+                            job_id=jid,
+                            user_id=int(j.get("user_id") or 1553619403),
                             source_chat_id=src_chat,
                             target_chat_id=tgt_chat,
-                            job_id=jid,
+                            user_client=u_cli,
                         )
                         await asyncio.to_thread(update_clone_job_progress, jid, status="completed")
                 except Exception as r_err:
@@ -7908,8 +7940,11 @@ class DeviTelegramBot:
     ):
         """Asynchronous worker for downloading and uploading media into target chat & forum topic."""
         target_upload_chat = dest_chat_id or chat_id
-        # Treat General chat (thread_id=1 or None) as None so playlists/custom topics can auto-create a topic
-        active_topic_id = (thread_id if (thread_id and int(thread_id) > 1) else None) if target_upload_chat == chat_id else None
+        # If user explicitly named a custom topic, create/resolve it even if invoked from another topic
+        if custom_topic_name:
+            active_topic_id = None
+        else:
+            active_topic_id = (thread_id if (thread_id and int(thread_id) > 1) else None) if target_upload_chat == chat_id else None
         if not active_topic_id and custom_topic_name:
             try:
                 from devi.operator.deep_cloner import get_or_create_target_topic
@@ -7996,13 +8031,20 @@ class DeviTelegramBot:
                 return
 
             # 2. Extract Metadata via yt-dlp
-            info = await media_engine.extract_info(url, max_playlist_items=50)
+            info = await media_engine.extract_info(url, max_playlist_items=200)
 
             # 3. Handle Playlist
             if info.get("is_playlist") or is_playlist_cmd:
                 entries = sorted(info.get("entries", []), key=lambda e: int(e.get("index") or 999999))
                 total_items = len(entries)
                 pl_title = (custom_topic_name or info.get("title") or "Lecture Series").strip()
+                if total_items == 0:
+                    if status_msg_id:
+                        await self._edit_message(
+                            session, chat_id, status_msg_id,
+                            "❌ <b>Playlist Extraction Failed:</b> 0 accessible videos found in this playlist."
+                        )
+                    return
 
                 # Auto-create a Forum Topic in General chat if in a group and not already inside a specific topic
                 if not active_topic_id and int(target_upload_chat) < 0:
@@ -8030,17 +8072,93 @@ class DeviTelegramBot:
                         f"🚀 <i>Downloading &amp; uploading 1-by-1 (0 disk bloat)...</i>"
                     )
 
-                success_count = 0
-                pl_user_cli = None
+                # Load per-playlist SQLite checkpoint so restarts skip already-uploaded videos
+                pl_key = f"{url.strip()}|{int(target_upload_chat)}|{int(active_topic_id or 0)}"
+                done_ids = set()
                 try:
-                    for item in entries:
+                    with get_db_conn() as conn:
+                        conn.execute(
+                            "CREATE TABLE IF NOT EXISTS telegram_yt_playlist_jobs ("
+                            "pl_key TEXT PRIMARY KEY, playlist_title TEXT, completed_ids TEXT DEFAULT '[]', "
+                            "updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)"
+                        )
+                        row = conn.execute("SELECT completed_ids FROM telegram_yt_playlist_jobs WHERE pl_key = ?", (pl_key,)).fetchone()
+                        if row and row[0]:
+                            done_ids = set(json.loads(row[0]))
+                except Exception as cke:
+                    logger.debug(f"YT checkpoint load note: {cke}")
+
+                if not hasattr(self, "_active_yt_progress"):
+                    self._active_yt_progress = {}
+
+                import shutil as _shutil
+                pending_entries = []
+                for loop_i, item in enumerate(entries, start=1):
+                    item_id = str(item.get("id") or item.get("url") or loop_i)
+                    if item_id not in done_ids:
+                        pending_entries.append((loop_i, item, item_id))
+                success_count = total_items - len(pending_entries)
+                pl_user_cli = None
+                loop_ev = asyncio.get_running_loop()
+                prefetch_task: Optional[asyncio.Task] = None
+                prefetch_id: Optional[str] = None
+                try:
+                    for pos, (loop_i, item, item_id) in enumerate(pending_entries):
                         item_url = item.get("url")
-                        item_idx = item.get("index") or (success_count + 1)
+                        item_idx = item.get("index") or loop_i
                         item_title = item.get("title") or f"Lecture {item_idx}"
                         v_path = None
                         t_path = None
                         try:
-                            dl_res = await media_engine.download_single_media(item_url, quality=quality)
+                            _last_ui_edit = [0.0]
+                            _ul_start = [loop_ev.time()]
+
+                            def _schedule_yt_ui(phase_lbl: str, cur_b: int, tot_b: int, spd_bps: float, eta_s: int, _t=item_title, _li=loop_i):
+                                now_m = time.monotonic()
+                                if now_m - _last_ui_edit[0] < 3.5 and (tot_b <= 0 or cur_b < tot_b):
+                                    return
+                                _last_ui_edit[0] = now_m
+                                pct = min(100.0, round((cur_b / max(1, tot_b)) * 100, 1)) if tot_b > 0 else 0.0
+                                filled = int(pct / 100.0 * 10)
+                                bar = "█" * filled + "░" * (10 - filled)
+                                spd_mb = spd_bps / (1024 * 1024)
+                                cur_mb = cur_b / (1024 * 1024)
+                                tot_mb = tot_b / (1024 * 1024)
+                                eta_str = f"{eta_s // 60}m {eta_s % 60}s" if eta_s >= 60 else f"{eta_s}s"
+                                self._active_yt_progress = {
+                                    "playlist": pl_title, "index": _li, "total": total_items,
+                                    "title": _t, "phase": phase_lbl, "pct": pct,
+                                    "speed_mb": round(spd_mb, 2), "cur_mb": round(cur_mb, 1),
+                                    "tot_mb": round(tot_mb, 1), "eta": eta_str, "updated_at": time.time(),
+                                }
+                                if status_msg_id:
+                                    card = (
+                                        f"{phase_lbl} <b>Playlist ({_li}/{total_items})</b>\n"
+                                        f"🎬 <b>{html.escape(_t[:68])}</b>\n"
+                                        f"⚡ <code>[{bar}] {pct}%</code>\n"
+                                        f"🚀 <b>Speed:</b> <code>{spd_mb:.1f} MB/s</code> | <b>Size:</b> <code>{cur_mb:.1f}/{tot_mb:.1f} MB</code> | <b>ETA:</b> <code>{eta_str}</code>\n"
+                                        f"✅ <b>Uploaded:</b> <code>{success_count}/{total_items}</code>"
+                                    )
+                                    loop_ev.call_soon_threadsafe(
+                                        lambda c=card: asyncio.create_task(self._edit_message(session, chat_id, status_msg_id, c))
+                                    )
+
+                            def _dl_cb(dl_b, tot_b, spd, eta_s):
+                                _schedule_yt_ui("⬇️", dl_b, tot_b, spd, eta_s)
+
+                            if prefetch_task is not None and prefetch_id == item_id:
+                                dl_res = await prefetch_task
+                                prefetch_task = None
+                                prefetch_id = None
+                            else:
+                                if status_msg_id:
+                                    await self._edit_message(
+                                        session, chat_id, status_msg_id,
+                                        f"⬇️ <b>Playlist ({loop_i}/{total_items}) — Downloading:</b>\n"
+                                        f"🎬 <b>{html.escape(item_title[:70])}</b>\n"
+                                        f"✅ <b>Uploaded so far:</b> <code>{success_count}/{total_items}</code>"
+                                    )
+                                dl_res = await media_engine.download_single_media(item_url, quality=quality, progress_callback=_dl_cb)
                             v_path = dl_res["file_path"]
                             t_path = dl_res.get("thumb_path")
                             v_dur = dl_res.get("duration_sec")
@@ -8053,6 +8171,30 @@ class DeviTelegramBot:
                             v_size = dl_res.get("filesize", 0)
                             is_audio = Path(v_path).suffix.lower() in (".mp3", ".m4a", ".aac", ".wav", ".opus", ".ogg")
                             item_sent = False
+
+                            # Lookahead Prefetch: download Lecture N+1 while Lecture N uploads (if >=4GB disk free)
+                            if prefetch_task is None and pos + 1 < len(pending_entries):
+                                try:
+                                    free_b = _shutil.disk_usage(BASE_PROJECT_DIR).free
+                                    if free_b >= 4 * (1024 ** 3):
+                                        _, nxt_item, nxt_id = pending_entries[pos + 1]
+                                        nxt_url = nxt_item.get("url")
+                                        if nxt_url:
+                                            prefetch_id = nxt_id
+                                            prefetch_task = asyncio.create_task(
+                                                media_engine.download_single_media(nxt_url, quality=quality)
+                                            )
+                                except Exception:
+                                    prefetch_task = None
+                                    prefetch_id = None
+
+                            if status_msg_id:
+                                await self._edit_message(
+                                    session, chat_id, status_msg_id,
+                                    f"⬆️ <b>Playlist ({loop_i}/{total_items}) — Uploading:</b>\n"
+                                    f"🎬 <b>{html.escape(real_title[:70])}</b>\n"
+                                    f"📦 <b>Size:</b> <code>{dl_res.get('filesize_str')}</code> | ✅ <b>Done:</b> <code>{success_count}/{total_items}</code>"
+                                )
 
                             if v_size <= 45 * 1024 * 1024:
                                 if is_audio:
@@ -8068,38 +8210,85 @@ class DeviTelegramBot:
                                         caption=cap, duration=v_dur, thumb_bytes_or_path=t_path,
                                         message_thread_id=active_topic_id
                                     )
-                            else:
+
+                            if not item_sent:
                                 from devi.operator.session_vault import get_vault_client_for_target
+                                from devi.operator.deep_cloner import split_file_for_telegram
                                 from fast_transfer import fast_upload
                                 from telethon.tl.types import DocumentAttributeVideo, DocumentAttributeFilename
                                 if pl_user_cli is None:
                                     pl_user_cli, _ = await get_vault_client_for_target(user_id)
                                 if pl_user_cli:
-                                    attrs = [DocumentAttributeFilename(file_name=Path(v_path).name)]
-                                    if not is_audio:
-                                        attrs.insert(0, DocumentAttributeVideo(
-                                            duration=int(v_dur or 0),
-                                            w=int(dl_res.get("width") or 1280),
-                                            h=int(dl_res.get("height") or 720),
-                                            supports_streaming=True,
-                                        ))
-                                    uploaded_handle = await fast_upload(
-                                        pl_user_cli, v_path, file_name=Path(v_path).name, max_connections=6
-                                    )
-                                    await pl_user_cli.send_file(
-                                        target_upload_chat, uploaded_handle, caption=cap, thumb=t_path,
-                                        attributes=attrs, reply_to=active_topic_id,
-                                        supports_streaming=not is_audio, parse_mode="html",
-                                    )
-                                    item_sent = True
+                                    if not hasattr(pl_user_cli, "_cached_is_premium"):
+                                        try:
+                                            _me = await pl_user_cli.get_me()
+                                            pl_user_cli._cached_is_premium = bool(getattr(_me, "premium", False))
+                                        except Exception:
+                                            pl_user_cli._cached_is_premium = False
+                                    _max_allowed = (4000 if pl_user_cli._cached_is_premium else 2000) * 1024 * 1024
+                                    part_paths = [Path(v_path)]
+                                    if v_size > _max_allowed:
+                                        part_paths = await asyncio.to_thread(split_file_for_telegram, Path(v_path), 1900 * 1024 * 1024)
+                                    try:
+                                        for p_idx, p_file in enumerate(part_paths, start=1):
+                                            _ul_start[0] = loop_ev.time()
+                                            _last_ui_edit[0] = 0.0
+                                            def _ul_cb(cur_b, tot_b, _pi=p_idx, _pt=len(part_paths)):
+                                                el = max(0.1, loop_ev.time() - _ul_start[0])
+                                                spd = cur_b / el
+                                                eta_s = int(max(0, tot_b - cur_b) / max(1.0, spd)) if spd > 100 else 0
+                                                lbl = f"⬆️ ({_pi}/{_pt})" if _pt > 1 else "⬆️"
+                                                _schedule_yt_ui(lbl, cur_b, tot_b, spd, eta_s)
+                                            p_cap = f"🎬 <b>Part {p_idx}/{len(part_paths)}</b>\n\n{cap}"[:1024] if len(part_paths) > 1 else cap
+                                            attrs = [DocumentAttributeFilename(file_name=p_file.name)]
+                                            if not is_audio and len(part_paths) == 1:
+                                                attrs.insert(0, DocumentAttributeVideo(
+                                                    duration=int(v_dur or 0),
+                                                    w=int(dl_res.get("width") or 1280),
+                                                    h=int(dl_res.get("height") or 720),
+                                                    supports_streaming=True,
+                                                ))
+                                            uploaded_handle = await fast_upload(
+                                                pl_user_cli, str(p_file), file_name=p_file.name,
+                                                progress_callback=_ul_cb, max_connections=6
+                                            )
+                                            await pl_user_cli.send_file(
+                                                target_upload_chat, uploaded_handle, caption=p_cap, thumb=t_path,
+                                                attributes=attrs, reply_to=active_topic_id,
+                                                supports_streaming=(not is_audio and len(part_paths) == 1), parse_mode="html",
+                                            )
+                                        item_sent = True
+                                    finally:
+                                        for pf in part_paths:
+                                            if str(pf) != str(v_path):
+                                                cleanup_files(pf)
+                                else:
+                                    logger.warning(f"Playlist item {real_title}: Bot API send failed or >45MB and no MTProto user session available.")
                             if item_sent:
                                 success_count += 1
+                                done_ids.add(item_id)
+                                try:
+                                    with get_db_conn() as conn:
+                                        conn.execute(
+                                            "INSERT OR REPLACE INTO telegram_yt_playlist_jobs (pl_key, playlist_title, completed_ids, updated_at) "
+                                            "VALUES (?, ?, ?, CURRENT_TIMESTAMP)",
+                                            (pl_key, pl_title, json.dumps(list(done_ids))),
+                                        )
+                                except Exception:
+                                    pass
                             await asyncio.sleep(1.5)
                         except Exception as ie:
                             logger.warning(f"Error processing playlist item {item_title}: {ie}")
                         finally:
                             cleanup_files(v_path, t_path)
                 finally:
+                    if prefetch_task is not None:
+                        if not prefetch_task.done():
+                            prefetch_task.cancel()
+                        with suppress(Exception):
+                            pf_res = await prefetch_task
+                            if isinstance(pf_res, dict):
+                                cleanup_files(pf_res.get("file_path"), pf_res.get("thumb_path"))
                     if pl_user_cli:
                         with suppress(Exception):
                             await pl_user_cli.disconnect()
@@ -10692,13 +10881,15 @@ class DeviTelegramBot:
 
                 if job_type == "topic":
                     async def _run_topic():
+                        u_cl = None
+                        from devi.operator.deep_cloner import resolve_source_topic_title, get_or_create_target_topic, update_clone_job_progress
                         try:
                             from devi.operator.session_vault import get_vault_client_for_target
                             u_cl, _ = await get_vault_client_for_target(preferred_user_id=admin_id)
                             if not u_cl:
+                                update_clone_job_progress(job_id, status="failed", error_msg="No connected user session")
                                 await self._send_message(session, chat_id, "❌ No connected user session. Use /connect first.", message_thread_id=thread_id)
                                 return
-                            from devi.operator.deep_cloner import resolve_source_topic_title, get_or_create_target_topic, update_clone_job_progress
                             real_title = await resolve_source_topic_title(u_cl, src_chat_input, src_top)
                             update_clone_job_progress(job_id, total_topics=1, current_topic_title=real_title, status="running")
 
@@ -10748,10 +10939,13 @@ class DeviTelegramBot:
                             await self._send_message(session, chat_id, f"🎉 <b>Topic Clone Completed (Job #{job_id})!</b>\n\nCloned <code>{cloned}</code> items into <b>{html.escape(real_title)}</b>.", message_thread_id=thread_id)
                         except Exception as ex_t:
                             logger.error(f"Topic clone error: {ex_t}", exc_info=True)
-                            from devi.operator.deep_cloner import update_clone_job_progress
                             update_clone_job_progress(job_id, status="failed", error_msg=str(ex_t))
                             await self._send_message(session, chat_id, f"❌ <b>Topic Clone Error:</b> {html.escape(str(ex_t))}", message_thread_id=thread_id)
-                    t = asyncio.create_task(_run_topic())
+                        finally:
+                            if u_cl:
+                                with suppress(Exception):
+                                    await u_cl.disconnect()
+                    t = asyncio.create_task(_run_topic(), name=f"clone_topic_{job_id}")
                     from devi.operator.session_vault import register_user_job_task
                     register_user_job_task(admin_id, t)
                 else:
@@ -10786,7 +10980,7 @@ class DeviTelegramBot:
                             from devi.operator.deep_cloner import update_clone_job_progress
                             update_clone_job_progress(job_id, status="failed", error_msg=str(ex_g))
                             await self._send_message(session, chat_id, f"❌ <b>Group Clone Error (Job #{job_id}):</b>\n<code>{html.escape(str(ex_g))}</code>", message_thread_id=thread_id)
-                    t = asyncio.create_task(_run_group())
+                    t = asyncio.create_task(_run_group(), name=f"clone_group_{job_id}")
                     from devi.operator.session_vault import register_user_job_task
                     register_user_job_task(admin_id, t)
 
@@ -11216,44 +11410,118 @@ class DeviTelegramBot:
             )
             _job_cancel_flags[job_id] = False
 
-            async def _single_topic_prog_cb(top_name, cur_m, tot_m, cloned_m):
+            async def _single_topic_prog_cb(top_name, cur_m, tot_m, cloned_m=0, **kwargs):
                 if init_msg:
+                    c_val = kwargs.get("top_cloned", cloned_m)
                     pct = round((cur_m / max(1, tot_m)) * 100, 1)
                     await self._edit_message(
                         session, chat_id, init_msg,
                         f"⏳ <b>Topic Clone in Progress (Job #{job_id})</b>\n\n"
                         f"• <b>Topic:</b> <b>{html.escape(topic_name)}</b>\n"
                         f"• <b>Processed:</b> <code>{cur_m}</code> / <code>{tot_m}</code> ({pct}%)\n"
-                        f"• <b>Cloned:</b> <code>{cloned_m}</code> items 🚀\n"
+                        f"• <b>Cloned:</b> <code>{c_val}</code> items 🚀\n"
                         f"• <b>Tags:</b> ❌ Removed | ✨ Clean Media"
                     )
 
             async def _run_topic_job():
-                c_count, t_count = await cloner.clone_topic_stream(
-                    job_id=job_id,
-                    user_client=user_client,
-                    source_chat_id=src_chat,
-                    source_topic_id=src_topic,
-                    target_chat_id=target_chat_id,
-                    target_topic_id=tgt_topic_id,
-                    topic_title=topic_name,
-                    progress_callback=_single_topic_prog_cb
-                )
-                if init_msg:
-                    await self._edit_message(
-                        session, chat_id, init_msg,
-                        f"🎉 <b>Topic Clone Completed! (Job #{job_id})</b> 🚀\n\n"
-                        f"• <b>Topic:</b> <b>{html.escape(topic_name)}</b>\n"
-                        f"• <b>Cloned:</b> <code>{c_count}</code> / <code>{t_count}</code> messages\n"
-                        f"• <b>Forward Tags:</b> ❌ Completely Removed\n"
-                        f"• <b>Status:</b> 🟢 Ready in Destination Topic!"
+                from devi.operator.deep_cloner import update_clone_job_progress
+                try:
+                    c_count, t_count = await cloner.clone_topic_stream(
+                        job_id=job_id,
+                        user_client=user_client,
+                        source_chat_id=src_chat,
+                        source_topic_id=src_topic,
+                        target_chat_id=target_chat_id,
+                        target_topic_id=tgt_topic_id,
+                        topic_title=topic_name,
+                        progress_callback=_single_topic_prog_cb
                     )
+                    update_clone_job_progress(job_id, status="completed", completed_topics=1)
+                    if init_msg:
+                        await self._edit_message(
+                            session, chat_id, init_msg,
+                            f"🎉 <b>Topic Clone Completed! (Job #{job_id})</b> 🚀\n\n"
+                            f"• <b>Topic:</b> <b>{html.escape(topic_name)}</b>\n"
+                            f"• <b>Cloned:</b> <code>{c_count}</code> / <code>{t_count}</code> messages\n"
+                            f"• <b>Forward Tags:</b> ❌ Completely Removed\n"
+                            f"• <b>Status:</b> 🟢 Ready in Destination Topic!"
+                        )
+                except Exception as ex_tj:
+                    logger.error(f"Topic clone job #{job_id} error: {ex_tj}", exc_info=True)
+                    update_clone_job_progress(job_id, status="failed", error_msg=str(ex_tj))
+                    if init_msg:
+                        await self._edit_message(session, chat_id, init_msg, f"❌ <b>Topic Clone Error (Job #{job_id}):</b> {html.escape(str(ex_tj))}")
+                finally:
+                    if user_client:
+                        with suppress(Exception):
+                            await user_client.disconnect()
 
-            self.create_tracked_task(_run_topic_job(), name=f"clone_topic_{job_id}")
+            t = self.create_tracked_task(_run_topic_job(), name=f"clone_topic_{job_id}")
+            from devi.operator.session_vault import register_user_job_task
+            register_user_job_task(admin_id, t)
 
         elif cmd in ("/clonejobs", "/clonestatus", "/clonereport", "/cloner"):
             card_text, kb = self._build_clone_status_card_data(admin_id)
             await self._send_message(session, chat_id, card_text, reply_markup=kb, disable_web_page_preview=True, message_thread_id=thread_id)
+
+        elif cmd in ("/fwstatus", "/forwarderstatus"):
+            telem_p = Path(__file__).resolve().parent.parent.parent / "logs" / "engine_telemetry.json"
+            if telem_p.exists():
+                try:
+                    td = json.loads(telem_p.read_text(encoding="utf-8"))
+                    msg_txt = (
+                        "⚡ <b>[ENGINE 1] TG_KindSync Forwarder Status</b>\n"
+                        "━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+                        f"🎬 <b>Active File:</b> <code>{html.escape(str(td.get('active_file_name') or 'Idle'))}</code>\n"
+                        f"📊 <b>File Progress:</b> <code>{td.get('active_file_progress', 0)}%</code> ({html.escape(str(td.get('active_file_transferred', '0 MB')))} / {html.escape(str(td.get('active_file_total', '0 MB')))})\n"
+                        f"🚀 <b>Speed:</b> <code>{html.escape(str(td.get('current_speed_formatted') or '0 MB/s'))}</code> | <b>ETA:</b> <code>{html.escape(str(td.get('active_file_eta') or 'N/A'))}</code>\n"
+                        f"📦 <b>Batch:</b> <code>{td.get('messages_forwarded', 0)}/{td.get('discovered', 0)}</code> | <b>FloodWaits:</b> <code>{td.get('flood_waits', 0)}</code>"
+                    )
+                except Exception as fe:
+                    msg_txt = f"⚠️ Forwarder telemetry read error: <code>{html.escape(str(fe))}</code>"
+            else:
+                msg_txt = "ℹ️ <b>[ENGINE 1] TG_KindSync Forwarder:</b> No active telemetry file found."
+            await self._send_message(session, chat_id, msg_txt, message_thread_id=thread_id)
+
+        elif cmd in ("/ytstatus",):
+            yt = getattr(self, "_active_yt_progress", None) or {}
+            if yt and (time.time() - float(yt.get("updated_at") or 0)) < 600:
+                pct = float(yt.get("pct") or 0)
+                filled = int(pct / 100.0 * 10)
+                bar = "█" * filled + "░" * (10 - filled)
+                msg_txt = (
+                    "🎬 <b>[ENGINE 2] KindDoc Bot — YouTube Live Progress</b>\n"
+                    "━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+                    f"📚 <b>Playlist:</b> {html.escape(str(yt.get('playlist', 'Playlist'))[:60])}\n"
+                    f"🔢 <b>Lecture:</b> <code>{yt.get('index', 1)}/{yt.get('total', 1)}</code> — <b>{html.escape(str(yt.get('title', ''))[:60])}</b>\n"
+                    f"⚡ <b>{html.escape(str(yt.get('phase', '⬇️')))}</b> <code>[{bar}] {pct}%</code>\n"
+                    f"🚀 <b>Speed:</b> <code>{yt.get('speed_mb', 0)} MB/s</code> | <b>Size:</b> <code>{yt.get('cur_mb', 0)}/{yt.get('tot_mb', 0)} MB</code> | <b>ETA:</b> <code>{html.escape(str(yt.get('eta', 'N/A')))}</code>"
+                )
+            else:
+                msg_txt = "ℹ️ <b>[ENGINE 2] KindDoc Bot YouTube Engine:</b> Abhi koi active YouTube download/upload nahi chal raha."
+            await self._send_message(session, chat_id, msg_txt, message_thread_id=thread_id)
+
+        elif cmd in ("/botstatus", "/allstatus"):
+            card_text, kb = self._build_clone_status_card_data(admin_id)
+            yt = getattr(self, "_active_yt_progress", None) or {}
+            yt_line = (
+                f"\n\n🎬 <b>YouTube Active:</b> <code>{yt.get('index', 1)}/{yt.get('total', 1)}</code> ({yt.get('pct', 0)}% @ {yt.get('speed_mb', 0)} MB/s)"
+                if yt and (time.time() - float(yt.get("updated_at") or 0)) < 600 else ""
+            )
+            if cmd == "/allstatus":
+                telem_p = Path(__file__).resolve().parent.parent.parent / "logs" / "engine_telemetry.json"
+                fw_hdr = "⚡ <b>[ENGINE 1] TG_KindSync Forwarder:</b> Idle"
+                if telem_p.exists():
+                    with suppress(Exception):
+                        td = json.loads(telem_p.read_text(encoding="utf-8"))
+                        fw_hdr = (
+                            f"⚡ <b>[ENGINE 1] TG_KindSync Forwarder:</b> <code>{html.escape(str(td.get('active_file_name') or 'Idle'))}</code> "
+                            f"(<code>{td.get('active_file_progress', 0)}%</code> @ <code>{html.escape(str(td.get('current_speed_formatted') or '0'))}</code>, "
+                            f"Batch <code>{td.get('messages_forwarded', 0)}/{td.get('discovered', 0)}</code>)"
+                        )
+                await self._send_message(session, chat_id, f"{fw_hdr}\n\n🤖 <b>[ENGINE 2] KindDoc Bot:</b>\n{card_text}{yt_line}", reply_markup=kb, disable_web_page_preview=True, message_thread_id=thread_id)
+            else:
+                await self._send_message(session, chat_id, f"🤖 <b>[ENGINE 2] KindDoc Bot:</b>\n{card_text}{yt_line}", reply_markup=kb, disable_web_page_preview=True, message_thread_id=thread_id)
 
         elif cmd in ("/pauseclone", "/pausejob"):
             target_chat_id = self._resolve_study_group_id(chat_id)
@@ -11370,7 +11638,7 @@ class DeviTelegramBot:
             _job_cancel_flags[target_job_id] = True
             for uid, tasks in list(_running_user_jobs.items()):
                 for t in tasks:
-                    if not t.done() and (str(target_job_id) in t.get_name()):
+                    if not t.done() and (t.get_name() == str(target_job_id) or t.get_name().endswith(f"_{target_job_id}")):
                         t.cancel()
             update_clone_job_progress(target_job_id, status="stopped", error_msg="Stopped by admin command")
             await self._send_message(session, chat_id, f"🛑 <b>Clone Job #{target_job_id} has been signalled to STOP.</b>", message_thread_id=thread_id)

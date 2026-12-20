@@ -3,12 +3,13 @@ Shared SQLite WAL connection factory and performance index bootstrapper.
 """
 
 import sqlite3
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from pathlib import Path
-from typing import Union
+from typing import Iterator, Union
 
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
 DEFAULT_DB_PATH = BASE_DIR / "history_core.sqlite"
+_WAL_INITIALIZED: set = set()
 
 
 def connect_sqlite(
@@ -16,14 +17,17 @@ def connect_sqlite(
     timeout: float = 30.0,
     read_only: bool = False,
 ) -> sqlite3.Connection:
-    """Opens a tuned SQLite connection with WAL, NORMAL sync, 64MB cache, and 60s busy timeout."""
+    """Opens a tuned SQLite connection with WAL (initialized once), NORMAL sync, 16MB cache, and 60s busy timeout."""
     p = Path(db_path)
     if read_only:
         conn = sqlite3.connect(f"file:{p.resolve()}?mode=ro", uri=True, timeout=timeout)
     else:
         conn = sqlite3.connect(str(p), timeout=timeout)
-        with suppress(Exception):
-            conn.execute("PRAGMA journal_mode=WAL;")
+        key = str(p.resolve())
+        if key not in _WAL_INITIALIZED:
+            with suppress(Exception):
+                conn.execute("PRAGMA journal_mode=WAL;")
+                _WAL_INITIALIZED.add(key)
         with suppress(Exception):
             conn.execute("PRAGMA synchronous=NORMAL;")
         with suppress(Exception):
@@ -36,6 +40,28 @@ def connect_sqlite(
         conn.execute("PRAGMA cache_size=-16000;")
         conn.execute("PRAGMA busy_timeout=60000;")
     return conn
+
+
+@contextmanager
+def sqlite_session(
+    db_path: Union[str, Path] = DEFAULT_DB_PATH,
+    timeout: float = 30.0,
+    read_only: bool = False,
+) -> Iterator[sqlite3.Connection]:
+    """Context manager that opens a tuned SQLite connection and always closes it on exit."""
+    conn = connect_sqlite(db_path=db_path, timeout=timeout, read_only=read_only)
+    try:
+        yield conn
+        if not read_only and conn.in_transaction:
+            conn.commit()
+    except Exception:
+        if not read_only and conn.in_transaction:
+            with suppress(Exception):
+                conn.rollback()
+        raise
+    finally:
+        with suppress(Exception):
+            conn.close()
 
 
 def ensure_performance_indexes(db_path: Union[str, Path] = DEFAULT_DB_PATH) -> int:
@@ -52,11 +78,10 @@ def ensure_performance_indexes(db_path: Union[str, Path] = DEFAULT_DB_PATH) -> i
         "CREATE INDEX IF NOT EXISTS idx_member_history_chat_join ON member_history(chat_id, joined_at DESC);",
     ]
     created = 0
-    with connect_sqlite(p, timeout=30.0) as conn:
+    with sqlite_session(p, timeout=30.0) as conn:
         for ddl in ddl_list:
             with suppress(Exception):
                 conn.execute(ddl)
                 created += 1
-        conn.commit()
     return created
 

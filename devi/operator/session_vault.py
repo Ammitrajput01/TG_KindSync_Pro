@@ -165,7 +165,7 @@ async def export_session_file_to_string(session_file_path: Path) -> Optional[str
                 with suppress(Exception):
                     shutil.copy2(j_file, ROOT_DIR / f"{temp_stem}.session{ext}")
         
-        client = TelegramClient(str(ROOT_DIR / temp_stem), API_ID, API_HASH)
+        client = TelegramClient(str(ROOT_DIR / temp_stem), API_ID, API_HASH, device_model="Samsung Galaxy S24 Ultra", system_version="Android 14", app_version="10.14.5")
         await client.connect()
         if await client.is_user_authorized():
             s_str = StringSession.save(client.session)
@@ -357,7 +357,7 @@ async def get_vault_client_for_target(preferred_user_id: Optional[int] = None) -
                 extracted = await export_session_file_to_string(w_path)
                 if extracted:
                     try:
-                        w_client = TelegramClient(StringSession(extracted), API_ID, API_HASH)
+                        w_client = TelegramClient(StringSession(extracted), API_ID, API_HASH, device_model="Samsung Galaxy S24 Ultra", system_version="Android 14", app_version="10.14.5")
                         await w_client.connect()
                         if await w_client.is_user_authorized():
                             return w_client, "worker"
@@ -373,7 +373,7 @@ async def get_vault_client_for_target(preferred_user_id: Optional[int] = None) -
     s_str = get_persisted_session_string()
     if s_str:
         try:
-            client = TelegramClient(StringSession(s_str), API_ID, API_HASH)
+            client = TelegramClient(StringSession(s_str), API_ID, API_HASH, device_model="Samsung Galaxy S24 Ultra", system_version="Android 14", app_version="10.14.5")
             await client.connect()
             if await client.is_user_authorized():
                 return client, "user"
@@ -395,7 +395,7 @@ async def get_vault_client_for_target(preferred_user_id: Optional[int] = None) -
             extracted_str = await export_session_file_to_string(f_path)
             if extracted_str:
                 try:
-                    client = TelegramClient(StringSession(extracted_str), API_ID, API_HASH)
+                    client = TelegramClient(StringSession(extracted_str), API_ID, API_HASH, device_model="Samsung Galaxy S24 Ultra", system_version="Android 14", app_version="10.14.5")
                     await client.connect()
                     if await client.is_user_authorized():
                         return client, "user"

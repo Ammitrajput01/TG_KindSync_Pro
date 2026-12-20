@@ -807,10 +807,9 @@ class TelegramReporter:
 
                 is_target = False
                 if "python" in p_name:
-                    if any(t in cmd_line for t in ["tg_kindsync_pro", "quick_setup", "login_panel", "group_scanner"]):
-                        is_target = True
-                    elif "tg_kindsync" in cmd_line:
-                        is_target = True
+                    if not any(ex in cmd_line for ex in ["web_dashboard", "sentinel_observer"]):
+                        if any(t in cmd_line for t in ["tg_kindsync_pro.py", "main.py", "quick_setup", "login_panel", "group_scanner"]):
+                            is_target = True
 
                 if is_target:
                     if proc.info.get('memory_info'):
@@ -821,7 +820,7 @@ class TelegramReporter:
                 continue
 
         cleaned_files = []
-        for pat in ["*.session-journal", "*.session-wal", "*.session-shm", "history_core.sqlite-journal", "engine.lock"]:
+        for pat in ["engine.lock"]:
             for f in BASE_DIR.glob(pat):
                 try:
                     f.unlink(missing_ok=True)

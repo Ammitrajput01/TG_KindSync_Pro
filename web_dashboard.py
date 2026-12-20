@@ -1,6 +1,6 @@
-import sqlite3
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
+import sqlite3
 
 """
 ================================================================================
@@ -1560,12 +1560,28 @@ class DashboardServer:
     def _create_forward_route(self, src_chat: int, tgt_chat: int, tgt_topic: int = 0, media_filter: str = "all", strip_links: bool = True) -> int:
         try:
             db_file = BASE_DIR / "history_core.sqlite"
-            with sqlite3.connect(db_file, timeout=10.0) as conn:
+            conn = sqlite3.connect(db_file, timeout=10.0)
+            try:
+                conn.execute("""
+                    CREATE TABLE IF NOT EXISTS telegram_forward_routes (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        source_chat_id INTEGER,
+                        target_chat_id INTEGER,
+                        target_topic_id INTEGER DEFAULT 0,
+                        media_filter TEXT DEFAULT 'all',
+                        strip_links INTEGER DEFAULT 1,
+                        is_active INTEGER DEFAULT 1,
+                        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                    )
+                """)
                 cur = conn.execute("""
                     INSERT INTO telegram_forward_routes (source_chat_id, target_chat_id, target_topic_id, media_filter, strip_links, is_active)
                     VALUES (?, ?, ?, ?, ?, 1)
                 """, (src_chat, tgt_chat, tgt_topic, media_filter, 1 if strip_links else 0))
+                conn.commit()
                 return cur.lastrowid
+            finally:
+                conn.close()
         except Exception as e:
             print(f"Error creating forward route: {e}")
             return 0
@@ -2007,6 +2023,7 @@ class DashboardServer:
                 "/api/stash/flush", "/api/backup",
                 "/api/observer/delete_insights", "/api/observer/trigger_scan",
                 "/api/dismiss_insight", "/api/settings",
+                "/api/devi/hunt", "/api/devi/adapt", "/api/notifications/test",
             )
             if any(path.startswith(p) for p in admin_only_prefixes) and session_user.get("role") not in ("admin", "super_admin"):
                 return web.json_response({"success": False, "error": "Forbidden: admin role required"}, status=403)
@@ -2400,6 +2417,8 @@ class DashboardServer:
         try:
             body = await request.json()
             job_id = int(body.get("job_id", 0))
+            if job_id <= 0:
+                return web.json_response({"success": False, "error": "Valid job_id > 0 required"}, status=400)
             action = str(body.get("action", "")).lower().strip()
             if action not in ("pause", "resume", "stop"):
                 return web.json_response({"success": False, "error": "Invalid action"}, status=400)
@@ -2755,10 +2774,12 @@ class DashboardServer:
         if not q:
             return web.json_response({"success": False, "error": "Query parameter 'q' required"}, status=400)
         import aiohttp
-        fda_url = f"https://api.fda.gov/drug/label.json?search=openfda.brand_name:{q}+openfda.generic_name:{q}&limit=1"
+        from urllib.parse import quote_plus
+        q_enc = quote_plus(q)
+        fda_url = f"https://api.fda.gov/drug/label.json?search=openfda.brand_name:{q_enc}+openfda.generic_name:{q_enc}&limit=1"
         try:
             async with aiohttp.ClientSession() as s:
-                async with s.get(fda_url, timeout=3.5) as r:
+                async with s.get(fda_url, timeout=aiohttp.ClientTimeout(total=3.5)) as r:
                     if r.status == 200:
                         dj = await r.json()
                         item = dj.get("results", [{}])[0]

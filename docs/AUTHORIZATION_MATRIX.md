@@ -4,7 +4,6 @@
 **Security Classification**: Role-Based Server-Side Enforcement (Zero Frontend-Only Trust)  
 **Standard**: NIST SP 800-63B / OWASP Top 10 API Security  
 
----
 
 ## 1. Role Definitions
 

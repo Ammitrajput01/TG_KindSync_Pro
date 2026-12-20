@@ -6,6 +6,8 @@ Consumes < 25MB RAM.
 
 import asyncio
 from aiohttp import web
+import html as html_lib
+import re
 from pathlib import Path
 from devi.config import DEVI_NAME, CURRENT_AUTONOMY_LEVEL
 from devi.memory.memory_store import MemoryStore
@@ -59,41 +61,46 @@ class DashboardApp:
         skill_rows = ""
         for s in skills:
             skill_rows += (
-                f"<tr><td style='font-weight:600;color:#38bdf8;'>{s['name']}</td>"
-                f"<td>{s['purpose']}</td>"
-                f"<td><span style='color:#10b981;'>{s['risk_level']}</span></td>"
-                f"<td><span class='badge'>{s['status']}</span></td></tr>"
+                f"<tr><td style='font-weight:600;color:#38bdf8;'>{html_lib.escape(str(s['name']))}</td>"
+                f"<td>{html_lib.escape(str(s['purpose']))}</td>"
+                f"<td><span style='color:#10b981;'>{html_lib.escape(str(s['risk_level']))}</span></td>"
+                f"<td><span class='badge'>{html_lib.escape(str(s['status']))}</span></td></tr>"
             )
-        # Replace Jinja block with generated rows
-        if "{% for skill in skills %}" in html:
-            before = html.split("{% for skill in skills %}")[0]
-            after = html.split("{% endfor %}")[1]
-            html = before + skill_rows + after
+        # Replace skills loop safely without truncating subsequent template blocks
+        html = re.sub(
+            r"\{%\s*for\s+skill\s+in\s+skills\s*%\}.*?\{%\s*endfor\s*%\}",
+            lambda _: skill_rows,
+            html,
+            count=1,
+            flags=re.DOTALL,
+        )
 
         # Build proposal rows
         prop_rows = ""
         for p in proposals:
+            pid_safe = int(p['id'])
             prop_rows += (
-                f"<tr><td>{p['title']}</td>"
-                f"<td><a href='/api/proposal/{p['id']}/approve' class='btn'>Approve</a> "
-                f"<a href='/api/proposal/{p['id']}/reject' class='btn btn-danger'>Reject</a></td></tr>"
+                f"<tr><td>{html_lib.escape(str(p['title']))}</td>"
+                f"<td><a href='/api/proposal/{pid_safe}/approve' class='btn'>Approve</a> "
+                f"<a href='/api/proposal/{pid_safe}/reject' class='btn btn-danger'>Reject</a></td></tr>"
             )
-        if "{% for p in proposals %}" in html:
-            p_split = html.split("{% if proposals %}")[1].split("{% else %}")
-            part_body = p_split[0]
-            after_else = p_split[1].split("{% endif %}")[1]
-            
-            if proposals:
-                table_str = (
-                    "<table><thead><tr><th>Title</th><th>Action</th></tr></thead><tbody>"
-                    f"{prop_rows}</tbody></table>"
-                )
-                html = html.split("{% if proposals %}")[0] + table_str + after_else
-            else:
-                html = html.split("{% if proposals %}")[0] + (
-                    "<p style='color:#94a3b8;font-size:13px;margin-top:10px;'>"
-                    "No pending self-upgrades. DEVI is running on approved baseline.</p>"
-                ) + after_else
+        if proposals:
+            proposals_block = (
+                "<table><thead><tr><th>Title</th><th>Action</th></tr></thead><tbody>"
+                f"{prop_rows}</tbody></table>"
+            )
+        else:
+            proposals_block = (
+                "<p style='color:#94a3b8;font-size:13px;margin-top:10px;'>"
+                "No pending self-upgrades. DEVI is running on approved baseline.</p>"
+            )
+        html = re.sub(
+            r"\{%\s*if\s+proposals\s*%\}.*?\{%\s*endif\s*%\}",
+            lambda _: proposals_block,
+            html,
+            count=1,
+            flags=re.DOTALL,
+        )
 
         return web.Response(text=html, content_type="text/html")
 
@@ -108,12 +115,18 @@ class DashboardApp:
         })
 
     async def approve_api(self, request):
-        pid = int(request.match_info["id"])
+        try:
+            pid = int(request.match_info["id"])
+        except (ValueError, KeyError):
+            return web.json_response({"error": "Invalid proposal id"}, status=400)
         await self.memory.decide_proposal(pid, "APPROVED")
         raise web.HTTPFound(location="/")
 
     async def reject_api(self, request):
-        pid = int(request.match_info["id"])
+        try:
+            pid = int(request.match_info["id"])
+        except (ValueError, KeyError):
+            return web.json_response({"error": "Invalid proposal id"}, status=400)
         await self.memory.decide_proposal(pid, "REJECTED")
         raise web.HTTPFound(location="/")
 

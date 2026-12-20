@@ -3,6 +3,7 @@ DEVI Master Test Runner
 Executes all verification suites across all evolution phases and sentinel integration.
 """
 
+import os
 import sys
 import asyncio
 from pathlib import Path
@@ -103,13 +104,16 @@ async def run_all():
     failed = 0
 
     for name, runner in suites:
-        print(f"\n>>> Running: {name} <<<")
+        print(f"\n>>> Running: {name} <<<", flush=True)
         try:
             if asyncio.iscoroutinefunction(runner):
-                await runner()
+                await asyncio.wait_for(runner(), timeout=90.0)
             else:
-                runner()
+                await asyncio.wait_for(asyncio.to_thread(runner), timeout=90.0)
             passed += 1
+        except asyncio.TimeoutError:
+            print(f"[FAIL] {name} timed out after 90s!")
+            failed += 1
         except Exception as e:
             print(f"[FAIL] {name} encountered error: {e}")
             failed += 1
@@ -125,4 +129,6 @@ async def run_all():
 
 if __name__ == "__main__":
     success = asyncio.run(run_all())
-    sys.exit(0 if success else 1)
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(0 if success else 1)

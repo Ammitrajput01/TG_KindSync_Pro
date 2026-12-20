@@ -24,11 +24,10 @@ import subprocess
 import asyncio
 import logging
 import shutil
+import socket
 import aiohttp
 from pathlib import Path
 from typing import Dict, Any, Optional, List, Tuple
-
-os.environ.setdefault("YTDLP_NO_PLUGINS", "1")
 
 _CACHED_FFMPEG_EXE: Optional[str] = None
 
@@ -62,7 +61,6 @@ def _isolate_yt_dlp_plugins() -> None:
         return
     try:
         import yt_dlp.globals as _yg
-        _yg.plugin_dirs.value = []
         import yt_dlp.extractor.youtube._video as _yv
         cls = getattr(_yv, "YoutubeIE", None)
         while cls is not None and hasattr(cls, "__wrapped__") and (
@@ -314,6 +312,19 @@ class MediaDownloaderEngine:
         if deno_bin:
             opts["js_runtimes"] = {"deno": {"path": str(deno_bin)}}
 
+        # Auto-route yt-dlp through local Cloudflare WARP SOCKS5 proxy if active (127.0.0.1:40000)
+        env_proxy = (os.getenv("YTDLP_PROXY") or "").strip()
+        if env_proxy:
+            opts["proxy"] = env_proxy
+            opts["source_address"] = "0.0.0.0"
+        else:
+            try:
+                with socket.create_connection(("127.0.0.1", 40000), timeout=0.15):
+                    opts["proxy"] = "socks5://127.0.0.1:40000"
+                    opts["source_address"] = "0.0.0.0"
+            except OSError:
+                pass
+
         return opts
 
     async def extract_info(self, url: str, max_playlist_items: int = 50) -> Dict[str, Any]:
@@ -326,7 +337,10 @@ class MediaDownloaderEngine:
         def _extract():
             base_opts = self._get_base_ydl_opts()
             has_cookies = bool(base_opts.get("cookiefile"))
+            has_proxy = bool(base_opts.get("proxy"))
             strategies = []
+            if has_proxy:
+                strategies.append({"clients": [], "use_cookies": False})
             if has_cookies:
                 strategies.extend([
                     {"clients": ["web_embedded", "tv_samsung", "web"], "use_cookies": True},
@@ -348,7 +362,8 @@ class MediaDownloaderEngine:
                 opts["logger"] = cap_log
                 if not strat["use_cookies"]:
                     opts.pop("cookiefile", None)
-                opts["extractor_args"] = {"youtube": {"player_client": strat["clients"]}}
+                if strat["clients"]:
+                    opts["extractor_args"] = {"youtube": {"player_client": strat["clients"]}}
                 try:
                     with yt_dlp.YoutubeDL(opts) as ydl:
                         res = ydl.extract_info(url, download=False)
@@ -464,29 +479,50 @@ class MediaDownloaderEngine:
                 opts["format"] = "bestvideo[vcodec^=avc1]+bestaudio[acodec^=mp4a]/bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best"
                 opts["merge_output_format"] = "mp4"
 
-            # Use aria2c multi-connection acceleration if installed on VPS/host
-            if shutil.which("aria2c"):
+            # Use aria2c only when not using a SOCKS5 proxy (aria2c does not support socks5://)
+            if shutil.which("aria2c") and not str(opts.get("proxy") or "").startswith("socks"):
                 opts["external_downloader"] = "aria2c"
                 opts["external_downloader_args"] = {
                     "aria2c": ["--max-connection-per-server=8", "--split=8", "--min-split-size=1M", "--quiet=true"]
                 }
+            else:
+                opts["concurrent_fragment_downloads"] = 8
+            opts["http_chunk_size"] = 10 * 1024 * 1024  # 10 MB chunks prevent YouTube progressive throttling
 
             opts["ignoreerrors"] = False
             opts["postprocessor_args"] = {"Merger+ffmpeg": ["-movflags", "+faststart"]}
+            if progress_callback is not None:
+                def _ydl_progress_hook(d: Dict[str, Any]):
+                    if d.get("status") == "downloading":
+                        dl_b = int(d.get("downloaded_bytes") or 0)
+                        tot_b = int(d.get("total_bytes") or d.get("total_bytes_estimate") or 0)
+                        spd = float(d.get("speed") or 0.0)
+                        eta_s = int(d.get("eta") or 0)
+                        try:
+                            progress_callback(dl_b, tot_b, spd, eta_s)
+                        except Exception:
+                            pass
+                opts["progress_hooks"] = [_ydl_progress_hook]
             _isolate_yt_dlp_plugins()
 
             has_cookies = bool(opts.get("cookiefile"))
-            strategies = ([{"clients": ["web_embedded", "tv_samsung", "web"], "use_cookies": True}] if has_cookies else []) + [
-                {"clients": ["tv_samsung", "web_safari"], "use_cookies": False},
-                {"clients": ["android_vr", "ios", "visionos"], "use_cookies": False},
-            ]
+            has_proxy = bool(opts.get("proxy"))
+            strategies = (
+                ([{"clients": [], "use_cookies": False}] if has_proxy else [])
+                + ([{"clients": ["web_embedded", "tv_samsung", "web"], "use_cookies": True}] if has_cookies else [])
+                + [
+                    {"clients": ["tv_samsung", "web_safari"], "use_cookies": False},
+                    {"clients": ["android_vr", "ios", "visionos"], "use_cookies": False},
+                ]
+            )
             info = None
             last_err = None
             for strat in strategies:
                 s_opts = dict(opts)
                 if not strat["use_cookies"]:
                     s_opts.pop("cookiefile", None)
-                s_opts["extractor_args"] = {"youtube": {"player_client": strat["clients"]}}
+                if strat["clients"]:
+                    s_opts["extractor_args"] = {"youtube": {"player_client": strat["clients"]}}
                 try:
                     with yt_dlp.YoutubeDL(s_opts) as ydl:
                         info = ydl.extract_info(url, download=True)
@@ -576,7 +612,7 @@ class MediaDownloaderEngine:
         try:
             parsed_name = url.split("?")[0].split("/")[-1] or "downloaded_file.bin"
             clean_name = sanitize_filename(parsed_name)
-            target_path = self.download_dir / f"{int(asyncio.get_event_loop().time())}_{clean_name}"
+            target_path = self.download_dir / f"{int(time.time())}_{clean_name}"
 
             # HLS / .m3u8 direct stream remux via FFmpeg
             if is_hls_url(url) and self.ffmpeg_exe:

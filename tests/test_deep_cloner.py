@@ -205,3 +205,50 @@ def test_extract_chat_and_topic():
     chat6, top6 = bot._extract_chat_and_topic("-1003504807114")
     assert chat6 == -1003504807114
     assert top6 == 0
+
+
+@pytest.mark.asyncio
+async def test_group_clone_per_topic_resume_isolation(tmp_path, monkeypatch):
+    """Regression guard: Topic 1's last_msg_id must NEVER poison Topic 2's min_id in group clones."""
+    import devi.operator.deep_cloner as dc
+
+    test_db = str(tmp_path / "cloner_isolation.sqlite")
+    monkeypatch.setattr(dc, "DB_PATH", test_db)
+    dc.init_clone_jobs_table(mark_stale=False)
+    job_id = dc.create_clone_job(1553619403, "-100111", "-100222", job_type="group")
+
+    # Simulate Topic 1 advancing last_msg_id on the shared job (legacy path) + per-topic path
+    dc.update_clone_job_progress(job_id, cloned_inc=50, last_msg_id=8849, status="running")
+    dc.update_topic_clone_progress(job_id, source_topic_id=30, target_topic_id=300, last_msg_id=8849, cloned_inc=50, status="completed")
+
+    # Topic 2 (source_topic_id=968) has never run yet -> its per-topic checkpoint must be 0, NOT 8849
+    tp1 = dc.get_topic_clone_progress(job_id, 30)
+    tp2 = dc.get_topic_clone_progress(job_id, 968)
+    assert tp1["status"] == "completed"
+    assert tp1["last_msg_id"] == 8849
+    assert tp2 is None
+
+    # Verify clone_topic_stream honors explicit resume_min_id=0 even when job last_msg_id=8849
+    captured_min_ids = []
+
+    class FakeClient:
+        async def get_input_entity(self, target):
+            return target
+        async def iter_messages(self, *args, **kwargs):
+            captured_min_ids.append(kwargs.get("min_id"))
+            if False:
+                yield None
+
+    engine = dc.DeepClonerEngine("dummy_token")
+    await engine.clone_topic_stream(
+        job_id=job_id,
+        user_client=FakeClient(),
+        source_chat_id=-100111,
+        source_topic_id=968,
+        target_chat_id=-100222,
+        target_topic_id=9680,
+        topic_title="Topic 2",
+        resume_min_id=0,
+        per_topic_job=True,
+    )
+    assert captured_min_ids == [0]
