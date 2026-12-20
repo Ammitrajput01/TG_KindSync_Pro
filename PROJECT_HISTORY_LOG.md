@@ -5133,3 +5133,26 @@ This log permanently documents root causes, architectural patterns, historical b
   - `tg_kindsync_pro.py`
   - `tests/test_deleted_radar_and_cache_sweeper.py`
   - `PROJECT_HISTORY_LOG.md`
+
+
+---
+
+## 📅 Log Entry: Sunday, 20 December 2026 | 07:20 PM
+
+### 60. Web Dashboard Kind Doctor Bot & HQ Live Telemetry Grid + GPU-Accelerated Transitions
+* **Root Cause & Motivation**:
+  - `web/templates/index.html` and `web_dashboard.py` lacked dedicated Kind Doctor Bot processing telemetry (YouTube playlist checkpoints, active bot clone jobs, HQ Deleted Radar buffer, and Antigravity 5h/weekly quota countdowns) and smooth GPU-accelerated view transitions.
+* **Implemented Changes**:
+  1. Added `_build_kinddoc_telemetry()` and `GET /api/kinddoc/telemetry` in `web_dashboard.py` (with public route registration).
+  2. Added the 3-panel **Kind Doctor Bot, Forwarder Separation & HQ Radar Command Grid** in `web/templates/index.html` (`#kinddoc-hq-command-grid`).
+  3. Added GPU-accelerated `@keyframes viewEnter`, tactile card hover elevation, smooth progress bar width transitions, and `prefers-reduced-motion` support in `web/static/css/dashboard.css`.
+  4. Added `loadKindDocTelemetry()` polling in `web/static/js/dashboard.js`.
+* **Verification & Results**:
+  - `py_compile web_dashboard.py`: **PASSED**.
+  - `tests/run_all_tests.py`: **17 / 17 PASSED**.
+* **Affected Files**:
+  - `web_dashboard.py`
+  - `web/templates/index.html`
+  - `web/static/css/dashboard.css`
+  - `web/static/js/dashboard.js`
+  - `PROJECT_HISTORY_LOG.md`

@@ -2006,7 +2006,7 @@ class DashboardServer:
             "/", "/index.html", "/manifest.json",
             "/api/auth/login", "/api/auth/local_unlock", "/api/auth/logout",
             "/api/auth/me", "/api/auth/telegram_webapp",
-            "/api/status", "/api/system/telemetry", "/api/polyglot/status",
+            "/api/status", "/api/system/telemetry", "/api/polyglot/status", "/api/kinddoc/telemetry",
         }
         if path in public_paths or path.startswith("/static/"):
             return await handler(request)
@@ -2352,6 +2352,116 @@ class DashboardServer:
 
     async def handle_api_status(self, request):
         payload = await asyncio.to_thread(self._build_status_dict)
+        return web.json_response(payload)
+
+    def _build_kinddoc_telemetry(self) -> dict:
+        from datetime import datetime, timezone
+        db_file = BASE_DIR / "history_core.sqlite"
+        yt_jobs = []
+        clone_jobs = []
+        deleted_recent = []
+        hq_topics = []
+        if db_file.exists():
+            try:
+                with sqlite3.connect(db_file, timeout=5.0) as conn:
+                    conn.row_factory = sqlite3.Row
+                    tables = {
+                        r[0]
+                        for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+                    }
+                    if "telegram_yt_playlist_jobs" in tables:
+                        for r in conn.execute(
+                            "SELECT pl_key, playlist_title, completed_ids, updated_at FROM telegram_yt_playlist_jobs ORDER BY updated_at DESC LIMIT 6"
+                        ).fetchall():
+                            try:
+                                done_cnt = len(json.loads(r["completed_ids"] or "[]"))
+                            except Exception:
+                                done_cnt = 0
+                            yt_jobs.append({
+                                "title": r["playlist_title"] or "Playlist",
+                                "completed": done_cnt,
+                                "updated_at": str(r["updated_at"] or "")[:19],
+                            })
+                    if "telegram_clone_jobs" in tables:
+                        for r in conn.execute(
+                            "SELECT id, source_chat, target_chat, current_topic_title, total_messages, cloned_messages, status, updated_at "
+                            "FROM telegram_clone_jobs ORDER BY id DESC LIMIT 6"
+                        ).fetchall():
+                            clone_jobs.append(dict(r))
+                    if "deleted_radar_cache" in tables:
+                        for r in conn.execute(
+                            "SELECT chat_title, sender_name, text, media_type, created_at "
+                            "FROM deleted_radar_cache ORDER BY created_at DESC LIMIT 6"
+                        ).fetchall():
+                            deleted_recent.append({
+                                "chat_title": r["chat_title"],
+                                "sender_name": r["sender_name"],
+                                "text": (r["text"] or "")[:120],
+                                "media_type": r["media_type"] or "text",
+                            })
+                    if "telegram_hq_system_topics" in tables:
+                        for r in conn.execute(
+                            "SELECT topic_key, topic_id, topic_title FROM telegram_hq_system_topics"
+                        ).fetchall():
+                            hq_topics.append(dict(r))
+            except Exception:
+                pass
+
+        forwarder_telem = {}
+        telem_file = BASE_DIR / "logs" / "engine_telemetry.json"
+        if telem_file.exists():
+            with suppress(Exception):
+                forwarder_telem = json.loads(telem_file.read_text(encoding="utf-8"))
+
+        quota_info = {"five_hour": "Not synced", "weekly": "Not synced"}
+        q_paths = [
+            Path.home() / ".gemini" / "config" / "recon" / "quota_state.json",
+            BASE_DIR / "logs" / "quota_state.json",
+        ]
+        for qp in q_paths:
+            if qp.exists():
+                with suppress(Exception):
+                    qdata = json.loads(qp.read_text(encoding="utf-8"))
+                    ag = qdata.get("antigravity", {})
+                    now_u = datetime.now(timezone.utc)
+
+                    def _fmt_q(iso_s, pct_val):
+                        pct_lbl = f"{pct_val}% left · " if pct_val is not None else ""
+                        if not iso_s:
+                            return f"{pct_lbl}Ready"
+                        diff_s = int((datetime.fromisoformat(iso_s) - now_u).total_seconds())
+                        if diff_s <= 0:
+                            return f"{pct_lbl}Recharged"
+                        hrs, rem_m = divmod(diff_s // 60, 60)
+                        days, rem_h = divmod(hrs, 24)
+                        t_lbl = f"{days}d {rem_h}h" if days > 0 else f"{hrs}h {rem_m}m"
+                        return f"{pct_lbl}Resets in {t_lbl}"
+
+                    quota_info = {
+                        "five_hour": _fmt_q(ag.get("five_hour_next_reset_utc"), ag.get("five_hour_pct_left")),
+                        "weekly": _fmt_q(ag.get("weekly_next_reset_utc"), ag.get("weekly_pct_left")),
+                    }
+                break
+
+        return {
+            "ok": True,
+            "yt_playlist_jobs": yt_jobs,
+            "clone_jobs": clone_jobs,
+            "deleted_radar_cached": len(deleted_recent),
+            "deleted_recent": deleted_recent,
+            "hq_topics": hq_topics,
+            "quota": quota_info,
+            "forwarder": {
+                "speed": forwarder_telem.get("current_speed_formatted") or "0.0 MB/s",
+                "active_file": forwarder_telem.get("active_file_name") or "Idle / Standby",
+                "progress_pct": forwarder_telem.get("batch_progress_pct") or 0.0,
+                "completed": forwarder_telem.get("files_completed") or forwarder_telem.get("messages_forwarded") or 0,
+                "total": forwarder_telem.get("total_files") or forwarder_telem.get("discovered") or 0,
+            },
+        }
+
+    async def handle_api_kinddoc_telemetry(self, request):
+        payload = await asyncio.to_thread(self._build_kinddoc_telemetry)
         return web.json_response(payload)
 
     async def handle_api_system_telemetry(self, request):
@@ -3131,6 +3241,7 @@ class DashboardServer:
             self.app.router.add_get("/index.html", self.handle_index)
             self.app.router.add_get("/manifest.json", self.handle_manifest)
             self.app.router.add_get("/api/status", self.handle_api_status)
+            self.app.router.add_get("/api/kinddoc/telemetry", self.handle_api_kinddoc_telemetry)
             self.app.router.add_get("/api/polyglot/status", self.handle_api_polyglot_status)
             self.app.router.add_get("/api/system/telemetry", self.handle_api_system_telemetry)
             self.app.router.add_post("/api/auth/login", self.handle_api_auth_login)

@@ -4507,12 +4507,47 @@
             if (window.triggerHaptic) window.triggerHaptic('light');
         }
 
+        async function loadKindDocTelemetry() {
+            try {
+                const res = await fetch('/api/kinddoc/telemetry', { headers: getAuthHeaders(), cache: 'no-store' });
+                if (!res.ok) return;
+                const d = await res.json();
+                if (!d || !d.ok) return;
+                const ytCnt = document.getElementById('kd-yt-count');
+                if (ytCnt) ytCnt.textContent = (d.yt_playlist_jobs || []).length;
+                const clCnt = document.getElementById('kd-clone-count');
+                if (clCnt) clCnt.textContent = (d.clone_jobs || []).filter(j => j.status === 'running').length;
+                const ytList = document.getElementById('kd-yt-list');
+                if (ytList) {
+                    const topYt = (d.yt_playlist_jobs || [])[0];
+                    ytList.textContent = topYt ? `Latest: ${topYt.title} (${topYt.completed} done)` : 'No active YouTube playlist jobs';
+                }
+                const fw = d.forwarder || {};
+                const fwSpd = document.getElementById('kd-fw-speed');
+                if (fwSpd) fwSpd.textContent = fw.speed || '0.0 MB/s';
+                const fwFile = document.getElementById('kd-fw-file');
+                if (fwFile) fwFile.textContent = fw.active_file || 'Idle / Standby';
+                const fwProg = document.getElementById('kd-fw-progress');
+                if (fwProg) fwProg.textContent = `${fw.completed || 0} / ${fw.total || 0} (${Number(fw.progress_pct || 0).toFixed(1)}%)`;
+                const fwBar = document.getElementById('kd-fw-bar');
+                if (fwBar) fwBar.style.width = `${Math.min(100, Math.max(0, Number(fw.progress_pct || 0)))}%`;
+                const q = d.quota || {};
+                const q5 = document.getElementById('kd-quota-5h');
+                if (q5) q5.textContent = q.five_hour || 'Not synced';
+                const qw = document.getElementById('kd-quota-weekly');
+                if (qw) qw.textContent = q.weekly || 'Not synced';
+                const delCnt = document.getElementById('kd-deleted-count');
+                if (delCnt) delCnt.textContent = `${d.deleted_radar_cached || 0} cached`;
+            } catch (e) {}
+        }
+
         // Initialize App
         window.addEventListener('DOMContentLoaded', () => {
             initSidebarState();
             initTelegramWebApp();
             checkAuth();
             updateStatus();
+            loadKindDocTelemetry();
             loadTopicsBreakdown();
             initTelemetryWebSocket();
             initEChartsHud();
@@ -4523,7 +4558,8 @@
                 if (!telemetryWs || telemetryWs.readyState !== WebSocket.OPEN) {
                     updateStatus();
                 }
-            }, 2500);
+                loadKindDocTelemetry();
+            }, 3500);
             setInterval(() => {
                 if (currentView === 'topics') {
                     loadTopicsBreakdown(selectedTopicChatId);
