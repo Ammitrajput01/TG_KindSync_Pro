@@ -5175,3 +5175,24 @@ This log permanently documents root causes, architectural patterns, historical b
   - `devi/operator/deleted_radar.py`
   - `tests/test_deleted_radar_and_cache_sweeper.py`
   - `PROJECT_HISTORY_LOG.md`
+
+
+---
+
+## 📅 Log Entry: Sunday, 20 December 2026 | 10:12 PM
+
+### 62. Phase 2 Native C-ABI Accelerator (`native_fast.c`) & Hardware-Adaptive Auto-Profiler (`[K-5]`)
+* **Motivation**:
+  - Oracle VPS hardware audit showed `1 vCPU aarch64 (Neoverse-N1)` with `gcc` installed. Heavy Go/Rust/No-GIL toolchains aren't installed on VPS, so a zero-dependency C-ABI shared library (`libnative_fast.so`) + Hardware Auto-Profiler provides native-speed hashing & ASCII substring prefiltering with 100% pure-Python fallback.
+* **Implemented Changes**:
+  1. Created `devi/operator/native_fast.c` (`fast_fnv1a_64`, `fast_icontains_ascii`) and `devi/operator/native_accel.py` (`ctypes` wrapper + pure-Python fallback).
+  2. Added `get_hardware_profile()` in `devi/operator/polyglot_accelerator.py` (`arm64_vps`, `termux_android`, `x86_64_desktop`).
+  3. Added `tests/test_native_accel_and_profiler.py`.
+* **Verification & Results**:
+  - `ruff check`, `py_compile`, `pytest tests/test_native_accel_and_profiler.py -v` (**2 / 2 PASSED**), and `tests/run_all_tests.py` (**17 / 17 PASSED**).
+* **Affected Files**:
+  - `devi/operator/native_fast.c`
+  - `devi/operator/native_accel.py`
+  - `devi/operator/polyglot_accelerator.py`
+  - `tests/test_native_accel_and_profiler.py`
+  - `PROJECT_HISTORY_LOG.md`

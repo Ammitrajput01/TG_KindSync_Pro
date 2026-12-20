@@ -316,3 +316,34 @@ def classify_medical_subject(text: str) -> Optional[str]:
                 best_subject = subject
     return best_subject
 
+
+def get_hardware_profile() -> Dict[str, Any]:
+    """[K-5] Hardware-Adaptive Auto-Profiler for ARM64 VPS vs x86_64 Desktop vs Termux."""
+    import platform
+    arch = platform.machine().lower()
+    cores = max(1, os.cpu_count() or 1)
+    is_termux = "com.termux" in os.environ.get("PREFIX", "")
+    if is_termux:
+        p_class = "termux_android"
+        workers = min(4, max(2, cores))
+        mmap_mb = 32
+    elif "aarch64" in arch or "arm64" in arch:
+        p_class = "arm64_vps"
+        workers = min(8, max(4, cores * 4))
+        mmap_mb = 64
+    elif "x86_64" in arch or "amd64" in arch:
+        p_class = "x86_64_desktop"
+        workers = min(12, max(6, cores))
+        mmap_mb = 128
+    else:
+        p_class = "generic"
+        workers = 4
+        mmap_mb = 32
+    return {
+        "platform_class": p_class,
+        "arch": arch,
+        "cpu_cores": cores,
+        "recommended_workers": workers,
+        "sqlite_mmap_mb": mmap_mb,
+    }
+
