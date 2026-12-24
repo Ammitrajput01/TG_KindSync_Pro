@@ -488,9 +488,10 @@ class MediaDownloaderEngine:
                 opts["format"] = "bestvideo[vcodec^=avc1]+bestaudio[acodec^=mp4a]/bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best"
                 opts["merge_output_format"] = "mp4"
 
-            # Optional aria2c multi-connection acceleration when explicitly enabled or headless
+            # Optional aria2c multi-connection acceleration (skip when SOCKS5 proxy active since aria2c rejects socks5://)
             aria2_bin = shutil.which("aria2c")
-            if aria2_bin and (os.getenv("YTDLP_USE_ARIA2C", "0").strip() == "1" or progress_callback is None):
+            is_socks_proxy = str(opts.get("proxy", "")).lower().startswith("socks")
+            if aria2_bin and not is_socks_proxy and (os.getenv("YTDLP_USE_ARIA2C", "0").strip() == "1" or progress_callback is None):
                 opts["external_downloader"] = aria2_bin
                 opts["external_downloader_args"] = {"aria2c": ["--max-connection-per-server=16", "--split=16", "--min-split-size=1M"]}
 
