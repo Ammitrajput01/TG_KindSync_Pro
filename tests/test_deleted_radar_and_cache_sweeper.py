@@ -67,3 +67,41 @@ def test_per_chat_deleted_topic_meta():
     assert "Study Help 2.0" in t1
     assert len(t1) <= 64 and len(t2) <= 64
 
+
+def test_bot_security_delete_hq_relay(monkeypatch):
+    import asyncio
+    from devi.operator import telegram_bot as tb
+
+    sent_calls = []
+
+    class DummyBot:
+        token = "dummy-tok"
+        master_admin_ids = (1553619403, 759038032)
+
+        async def _send_message(self, session, chat_id, text, message_thread_id=None, parse_mode=None):
+            sent_calls.append((chat_id, message_thread_id, text))
+            return 1
+
+    async def _fake_resolve(session, tok, hq_id, t_key, t_title):
+        assert t_key == "deleted_radar:-100999"
+        return 777
+
+    monkeypatch.setattr(deleted_radar, "resolve_hq_topic", _fake_resolve)
+    bot = DummyBot()
+    asyncio.run(
+        tb.DeviTelegramBot._log_bot_security_delete_to_hq(
+            bot,
+            session=None,
+            chat_id=-100999,
+            chat_title="Study Help 2.0",
+            sender={"id": 555, "username": "student1"},
+            msg_id=88,
+            reason="Phone Number / Contact Leak",
+            content="Call me at 9876543210",
+        )
+    )
+    assert len(sent_calls) == 3  # HQ topic + 2 Admin DMs
+    assert sent_calls[0][1] == 777
+    assert "9876543210" in sent_calls[0][2]
+    assert "Phone Number / Contact Leak" in sent_calls[0][2]
+

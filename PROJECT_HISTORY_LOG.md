@@ -5252,3 +5252,21 @@ This log permanently documents root causes, architectural patterns, historical b
   - `devi/operator/deep_cloner.py`
   - `tests/test_deep_cloner.py`
   - `PROJECT_HISTORY_LOG.md`
+
+
+---
+
+## 📅 Log Entry: Thursday, 24 December 2026 | 07:32 PM
+
+### 66. Bot Security Auto-Delete Forensic Relay to Per-Chat HQ Deleted Topics
+* **Motivation**:
+  - `@KindDoc_bot` auto-deleted phone numbers, external links, scam/NSFW, malware APKs, and flood spam without forwarding the exact deleted content/phone/link into Kind Doctor HQ's per-chat `🗑️ [<Group>] Deleted` topics.
+* **Implemented Changes**:
+  - Added `_log_bot_security_delete_to_hq()` in `devi/operator/telegram_bot.py` and wired it non-blockingly into all 5 security shields (Anti-Flood, Anti-Link, Anti-Scam/NSFW, Malware/APK, and Phone/Contact Leak).
+  - Added `test_bot_security_delete_hq_relay` in `tests/test_deleted_radar_and_cache_sweeper.py`.
+* **Verification & Results**:
+  - `ruff check --select F821` + `pytest tests/test_deleted_radar_and_cache_sweeper.py` (**4 / 4 PASSED**) + `tests/run_all_tests.py` (**17 / 17 PASSED**).
+* **Affected Files**:
+  - `devi/operator/telegram_bot.py`
+  - `tests/test_deleted_radar_and_cache_sweeper.py`
+  - `PROJECT_HISTORY_LOG.md`

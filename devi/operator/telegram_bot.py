@@ -3858,6 +3858,41 @@ class DeviTelegramBot:
         await asyncio.sleep(delay_seconds)
         await self._delete_message(session, chat_id, message_id)
 
+    async def _log_bot_security_delete_to_hq(
+        self,
+        session: aiohttp.ClientSession,
+        chat_id: int,
+        chat_title: str,
+        sender: dict,
+        msg_id: int,
+        reason: str,
+        content: str,
+    ):
+        """Log bot-triggered security deletions (phone/link/APK/scam/flood) into per-chat HQ Deleted topic & Admin DMs."""
+        try:
+            from devi.operator.deleted_radar import format_deleted_topic_meta, resolve_hq_topic
+            hq_id = int(os.getenv("ADMIN_HUB_CHAT_ID", "-1003942399840") or -1003942399840)
+            s_id = sender.get("id", 0)
+            uname = sender.get("username")
+            s_name = f"@{uname}" if uname else (sender.get("first_name") or str(s_id or "Member"))
+            t_key, t_title = format_deleted_topic_meta(int(chat_id), chat_title or str(chat_id))
+            topic_id = await resolve_hq_topic(session, self.token, hq_id, t_key, t_title)
+            safe_body = html.escape((content or "[No Text]")[:1200])
+            card = (
+                f"🤖 <b>Deleted by KindDoc Bot Security</b>\n"
+                f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+                f"🛡️ <b>Reason:</b> <code>{html.escape(reason)}</code>\n"
+                f"🏛️ <b>Group:</b> <code>{html.escape(str(chat_title or chat_id))}</code> (<code>{chat_id}</code>)\n"
+                f"👤 <b>Sender:</b> <code>{html.escape(str(s_name))}</code> (<code>{s_id}</code>) | 🆔 <code>{msg_id}</code>\n"
+                f"💬 <b>Deleted Content:</b>\n<pre>{safe_body}</pre>"
+            )
+            if topic_id:
+                await self._send_message(session, hq_id, card, message_thread_id=int(topic_id), parse_mode="HTML")
+            for adm in self.master_admin_ids:
+                await self._send_message(session, adm, card, parse_mode="HTML")
+        except Exception as exc:
+            logger.debug(f"Bot security delete HQ log note: {exc}")
+
     async def _periodic_cache_sweep_loop(self):
         """
         Safe 6-hour maintenance loop:
@@ -7397,6 +7432,10 @@ class DeviTelegramBot:
 
                 if len(user_history) >= 5:
                     await self._delete_message(session, chat_id, msg_id)
+                    g_title = (message.get("chat") or {}).get("title") or str(chat_id)
+                    self.create_tracked_task(self._log_bot_security_delete_to_hq(
+                        session, chat_id, g_title, sender, msg_id, "Anti-Flood Spam", text or "[Media]"
+                    ))
                     sender_mention = f"@{sender.get('username')}" if sender.get("username") else sender.get("first_name", "Member")
                     try:
                         mute_until = int(now_ts + 600)  # 10 minutes mute
@@ -7431,6 +7470,10 @@ class DeviTelegramBot:
                     full_content = f"{text} {caption}".strip()
                     if full_content and LINK_REGEX.search(full_content):
                         await self._delete_message(session, chat_id, msg_id)
+                        g_title = (message.get("chat") or {}).get("title") or str(chat_id)
+                        self.create_tracked_task(self._log_bot_security_delete_to_hq(
+                            session, chat_id, g_title, sender, msg_id, "Unauthorized External Link", full_content
+                        ))
                         sender_mention = f"@{sender.get('username')}" if sender.get("username") else sender.get("first_name", "Member")
                         link_warn = (
                             f"🛡️ **Anti-Spam Shield:**\n"
@@ -7451,6 +7494,10 @@ class DeviTelegramBot:
                         cleaned_evasion = re.sub(r'[\u200b\u200c\u200d\ufeff\s_.-]+', ' ', raw_text)
                         if SCAM_NSFW_REGEX.search(cleaned_evasion):
                             await self._delete_message(session, chat_id, msg_id)
+                            g_title = (message.get("chat") or {}).get("title") or str(chat_id)
+                            self.create_tracked_task(self._log_bot_security_delete_to_hq(
+                                session, chat_id, g_title, sender, msg_id, "Scam / NSFW / Betting Shield", raw_text
+                            ))
                             self._log_analytics_event(chat_id, "scam_nsfw_blocked", sender_id, f"Snippet: {raw_text[:60]}")
                             sender_mention = f"@{sender.get('username')}" if sender.get("username") else sender.get("first_name", "Member")
                             scam_warn = (
@@ -7472,6 +7519,10 @@ class DeviTelegramBot:
                     f_name = doc.get("file_name", "") or ""
                     if DANGEROUS_EXT_REGEX.search(f_name):
                         await self._delete_message(session, chat_id, msg_id)
+                        g_title = (message.get("chat") or {}).get("title") or str(chat_id)
+                        self.create_tracked_task(self._log_bot_security_delete_to_hq(
+                            session, chat_id, g_title, sender, msg_id, "Malicious Executable (.apk/.exe)", f"File: {f_name}\n{text or ''}".strip()
+                        ))
                         self._log_analytics_event(chat_id, "malware_apk_blocked", sender_id, f"File: {f_name}")
                         sender_mention = f"@{sender.get('username')}" if sender.get("username") else sender.get("first_name", "Member")
                         apk_warn = (
@@ -7497,6 +7548,15 @@ class DeviTelegramBot:
                 if has_phone:
                     # Immediately delete user message to prevent phone number leaks
                     await self._delete_message(session, chat_id, msg_id)
+                    g_title = (message.get("chat") or {}).get("title") or str(chat_id)
+                    contact_info = ""
+                    if "contact" in message:
+                        ct = message["contact"] or {}
+                        contact_info = f"Contact Card: {ct.get('first_name', '')} {ct.get('phone_number', '')}".strip()
+                    del_body = "\n".join(p for p in (text, contact_info) if p).strip() or "[Phone/Contact]"
+                    self.create_tracked_task(self._log_bot_security_delete_to_hq(
+                        session, chat_id, g_title, sender, msg_id, "Phone Number / Contact Leak", del_body
+                    ))
 
                     if sender.get("username"):
                         sender_mention = f"@{sender['username']}"
