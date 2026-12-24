@@ -1922,6 +1922,12 @@ class DeviTelegramBot:
 
     def _save_topic_item(self, chat_id: int, topic_id: int, title: str, msg_id: Optional[int] = None, custom_link: Optional[str] = None, icon: str = "🎬") -> int:
         """Saves or updates a lecture/file/item under a specific topic with auto-table self healing."""
+        clean_t = (title or "").strip()
+        try:
+            from devi.operator.deep_cloner import sanitize_media_title
+            clean_t = sanitize_media_title(clean_t) or clean_t
+        except Exception:
+            pass
         sql = (
             """
             INSERT INTO telegram_topic_items (chat_id, topic_id, title, msg_id, custom_link, icon)
@@ -1937,7 +1943,7 @@ class DeviTelegramBot:
         )
         try:
             with get_db_conn() as conn:
-                cur = conn.execute(sql, (chat_id, topic_id, title.strip(), msg_id, custom_link, icon))
+                cur = conn.execute(sql, (chat_id, topic_id, clean_t[:120], msg_id, custom_link, icon))
                 conn.commit()
                 return cur.lastrowid
         except Exception as e:
@@ -1945,7 +1951,7 @@ class DeviTelegramBot:
                 try:
                     self._init_db()
                     with get_db_conn() as conn:
-                        cur = conn.execute(sql, (chat_id, topic_id, title.strip(), msg_id, custom_link, icon))
+                        cur = conn.execute(sql, (chat_id, topic_id, clean_t[:120], msg_id, custom_link, icon))
                         conn.commit()
                         return cur.lastrowid
                 except Exception:
@@ -7407,8 +7413,13 @@ class DeviTelegramBot:
                     media_icon = "🎧"
 
                 if media_title:
-                    clean_title = media_title.replace(".mp4", "").replace(".pdf", "").replace(".mkv", "").strip()
-                    self._save_topic_item(chat_id, thread_id, clean_title[:90], msg_id=msg_id, icon=media_icon)
+                    try:
+                        from devi.operator.deep_cloner import sanitize_media_title
+                        first_line = text.split("\n")[0].strip() if text else None
+                        clean_title = sanitize_media_title(first_line, orig_filename=media_title) or media_title
+                    except Exception:
+                        clean_title = media_title.replace(".mp4", "").replace(".pdf", "").replace(".mkv", "").replace("_", " ").strip()
+                    self._save_topic_item(chat_id, thread_id, clean_title[:120], msg_id=msg_id, icon=media_icon)
 
             # C. Real-time Cloud Forwarder & Tag Remover Dispatcher
             is_service_msg = any(k in message for k in (

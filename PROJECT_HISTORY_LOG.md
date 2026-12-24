@@ -2,6 +2,12 @@
 
 This log permanently documents root causes, architectural patterns, historical bugs, and applied fixes across all systems.
 
+## 📅 Log Entry: Thursday, 24 December 2026 | 10:34 PM IST
+
+### 130. Fixed Real-Time Group Media Indexer Overwriting Clean Cloned Index Titles
+* **Forensic Root Cause**: When `deep_cloner.py` uploaded a media file with a sanitized title in `telegram_topic_items`, `telegram_bot.py` (`_save_topic_item` + real-time group message listener at `L7410`) received the Telegram update for that same message, stripped only `.mp4/.pdf/.mkv`, and ran `ON CONFLICT DO UPDATE SET title = excluded.title` — overwriting the clean index title with the raw filename (`_atf_Yw12_Shimperd`).
+* **Applied Fix**: Wired `sanitize_media_title()` directly into `_save_topic_item()` and the real-time media indexer in `devi/operator/telegram_bot.py`, prioritizing clean `Title:` caption text before falling back to sanitized filename.
+
 ## 📅 Log Entry: Thursday, 24 December 2026 | 10:05 PM IST
 
 ### 129. Fixed `_auto_resume_interrupted_clones()` Routing for Flattened `full_group` Jobs
