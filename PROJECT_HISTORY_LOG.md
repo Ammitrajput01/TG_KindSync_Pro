@@ -2,6 +2,12 @@
 
 This log permanently documents root causes, architectural patterns, historical bugs, and applied fixes across all systems.
 
+## 📅 Log Entry: Thursday, 24 December 2026 | 10:05 PM IST
+
+### 129. Fixed `_auto_resume_interrupted_clones()` Routing for Flattened `full_group` Jobs
+* **Forensic Root Cause**: `devi/operator/telegram_bot.py` checked `if j.get("job_type") == "topic" or tgt_top > 0:`, which misrouted flattened `full_group` jobs (`target_topic_id > 1`) into single-topic `clone_topic_stream(..., source_topic_id=0)` on restart instead of `clone_entire_group(..., flatten_topic_id=tgt_top)`.
+* **Applied Fix**: Restricted the single-topic branch to `j.get("job_type") != "full_group"` and passed `flatten_topic_id=tgt_top if tgt_top > 1 else None` to `clone_entire_group()`.
+
 ## 📅 Log Entry: Thursday, 24 December 2026 | 09:58 PM IST
 
 ### 128. Fixed Index & Filename Underscore/Watermark Stripping (`atf`, `Yw12`, `yw`, `Shimperd`/`Shimper`/`Shimpe`)

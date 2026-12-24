@@ -2404,7 +2404,7 @@ class DeviTelegramBot:
                         message_thread_id=p_thread
                     )
                     engine = DeepClonerEngine(self.token)
-                    if j.get("job_type") == "topic" or tgt_top > 0:
+                    if j.get("job_type") != "full_group" and (j.get("job_type") == "topic" or tgt_top > 0):
                         real_title = j.get("current_topic_title") or await resolve_source_topic_title(u_cli, src_chat, src_top)
                         res = await engine.clone_topic_stream(
                             job_id=jid,
@@ -2429,6 +2429,7 @@ class DeviTelegramBot:
                             source_chat_id=src_chat,
                             target_chat_id=tgt_chat,
                             user_client=u_cli,
+                            flatten_topic_id=tgt_top if tgt_top > 1 else None,
                         )
                         await asyncio.to_thread(update_clone_job_progress, jid, status="completed")
                 except Exception as r_err:
