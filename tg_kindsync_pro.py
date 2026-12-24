@@ -19,6 +19,7 @@ Telegram Branding   : **Kind Doctor & Team** | Group Study Help 😉
 import os
 import sys
 import gc
+import hashlib
 import re
 import time
 import math
@@ -5214,6 +5215,7 @@ class TerminalPlatform:
             return
             
         tasks_by_chat = {}
+        seen_pairs = set()
         try:
             with open(dlq_path, "r", encoding="utf-8") as f:
                 for line in f:
@@ -5221,6 +5223,10 @@ class TerminalPlatform:
                     data = json.loads(line)
                     chat = data["chat"]
                     msg = data["msg"]
+                    pair = (str(chat), int(msg))
+                    if pair in seen_pairs:
+                        continue
+                    seen_pairs.add(pair)
                     r_idx = data.get("rule_index", 0)
                     if chat not in tasks_by_chat:
                         tasks_by_chat[chat] = []

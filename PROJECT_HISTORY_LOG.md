@@ -5213,3 +5213,23 @@ This log permanently documents root causes, architectural patterns, historical b
   - `docs/CLAUDE.md`
   - `docs/BOT_GUIDE_AND_COMMANDS.md`
   - `PROJECT_HISTORY_LOG.md`
+
+
+---
+
+## 📅 Log Entry: Thursday, 24 December 2026 | 07:20 PM
+
+### 64. Critical `import hashlib` Fix in `tg_kindsync_pro.py` & `scanner_dlq()` Deduplication
+* **Root Cause & Symptoms**:
+  - `tg_kindsync_pro.py:3267` called `hashlib.md5()` for files `< 10 MB` (`is_big == False`), but `import hashlib` was missing at the top of `tg_kindsync_pro.py`, causing `348` small-file/PDF failures in `dead_letter.jsonl` while text/heading messages succeeded.
+  - `scanner_dlq()` also lacked `(chat, msg)` deduplication when reading `dead_letter.jsonl`.
+* **Permanent Fix**:
+  1. Added `import hashlib` in `tg_kindsync_pro.py`.
+  2. Added `seen_pairs` `(str(chat), int(msg))` deduplication in `scanner_dlq()`.
+  3. Verified **0** `F821` undefined-name errors across the entire codebase (`tg_kindsync_pro.py`, `fast_transfer.py`, `web_dashboard.py`, `sentinel_observer.py`, `devi/`, `scripts/`).
+* **Verification & Results**:
+  - `ruff check --select F821`: **All checks passed! (0 errors)**
+  - `py_compile tg_kindsync_pro.py` + `tests/run_all_tests.py`: **17 / 17 PASSED**.
+* **Affected Files**:
+  - `tg_kindsync_pro.py`
+  - `PROJECT_HISTORY_LOG.md`
