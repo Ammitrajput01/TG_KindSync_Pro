@@ -8183,6 +8183,7 @@ class DeviTelegramBot:
                     if item_id not in done_ids:
                         pending_entries.append((loop_i, item, item_id))
                 success_count = total_items - len(pending_entries)
+                skipped_items = []
                 pl_user_cli = None
                 loop_ev = asyncio.get_running_loop()
                 prefetch_task: Optional[asyncio.Task] = None
@@ -8364,6 +8365,21 @@ class DeviTelegramBot:
                             await asyncio.sleep(1.5)
                         except Exception as ie:
                             logger.warning(f"Error processing playlist item {item_title}: {ie}")
+                            reason_lbl = "Private / Unavailable" if "private" in str(ie).lower() else str(ie)[:55]
+                            wb_note = ""
+                            if item_url and "youtube.com" in item_url:
+                                with suppress(Exception):
+                                    async with session.get(
+                                        "https://archive.org/wayback/available",
+                                        params={"url": item_url},
+                                        timeout=6,
+                                    ) as wb_r:
+                                        if wb_r.status == 200:
+                                            wb_d = await wb_r.json()
+                                            snap = (wb_d.get("archived_snapshots") or {}).get("closest") or {}
+                                            if snap.get("url"):
+                                                wb_note = f" (Archive: {snap['url']})"
+                            skipped_items.append(f"#{item_idx} {item_title[:35]} — {reason_lbl}{wb_note}")
                         finally:
                             cleanup_files(v_path, t_path)
                 finally:
@@ -8379,17 +8395,21 @@ class DeviTelegramBot:
                             await pl_user_cli.disconnect()
 
                 if status_msg_id:
+                    skip_block = ""
+                    if skipped_items:
+                        skip_lines = "\n".join(f"• <code>{html.escape(s)}</code>" for s in skipped_items[:8])
+                        skip_block = f"\n\n⚠️ <b>Skipped / Unavailable ({len(skipped_items)}):</b>\n{skip_lines}"
                     if target_upload_chat != chat_id:
                         await self._edit_message(
                             session, chat_id, status_msg_id,
                             f"✅ <b>Playlist Complete!</b>\n"
-                            f"🎉 Uploaded <b>{success_count}/{total_items}</b> lectures to <b>{html.escape(self._get_group_title(target_upload_chat))}</b> (Topic: <b>{html.escape(pl_title)}</b>)."
+                            f"🎉 Uploaded <b>{success_count}/{total_items}</b> lectures to <b>{html.escape(self._get_group_title(target_upload_chat))}</b> (Topic: <b>{html.escape(pl_title)}</b>).{skip_block}"
                         )
                     else:
                         await self._edit_message(
                             session, chat_id, status_msg_id,
                             f"✅ <b>Playlist Complete!</b>\n"
-                            f"🎉 Uploaded <b>{success_count}/{total_items}</b> lectures to this topic."
+                            f"🎉 Uploaded <b>{success_count}/{total_items}</b> lectures to this topic.{skip_block}"
                         )
                 return
 

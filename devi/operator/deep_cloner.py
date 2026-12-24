@@ -1483,6 +1483,7 @@ class DeepClonerEngine:
         target_chat_id: int,
         progress_updater = None,
         user_client: Optional[TelegramClient] = None,
+        flatten_topic_id: int = 0,
     ):
         """
         Full Autonomous Group Cloner:
@@ -1506,6 +1507,7 @@ class DeepClonerEngine:
                 source_chat_id=source_chat_id,
                 target_chat_id=target_chat_id,
                 progress_updater=progress_updater,
+                flatten_topic_id=flatten_topic_id,
             )
         finally:
             if owns_client:
@@ -1519,6 +1521,7 @@ class DeepClonerEngine:
         source_chat_id: int,
         target_chat_id: int,
         progress_updater = None,
+        flatten_topic_id: int = 0,
     ):
 
         try:
@@ -1602,15 +1605,32 @@ class DeepClonerEngine:
 
             update_clone_job_progress(job_id, current_topic_title=src_top_title, completed_topics=topic_idx - 1)
 
-            # Auto-create or resolve matching topic in target group
-            target_topic_id = int(tp.get("target_topic_id") or 0) if tp else 0
-            if target_topic_id <= 0:
-                target_topic_id = await get_or_create_target_topic(
-                    self.bot_token,
-                    user_client,
-                    target_chat_id,
-                    src_top_title
-                )
+            # Auto-create or resolve matching topic in target group (or use flatten_topic_id for 1-topic subject mode)
+            if flatten_topic_id and int(flatten_topic_id) > 0:
+                target_topic_id = int(flatten_topic_id)
+                with suppress(Exception):
+                    tag_clean = re.sub(r'[^A-Za-z0-9]+', '', src_top_title or 'Subject')[:32] or 'Subject'
+                    sep_html = (
+                        f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+                        f"📚 <b>SUBJECT: {html.escape(src_top_title)}</b>\n"
+                        f"🏷️ #{tag_clean} · #KindDoctor\n"
+                        f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+                    )
+                    await user_client.send_message(
+                        tgt_peer,
+                        sep_html,
+                        reply_to=(target_topic_id if target_topic_id > 1 else None),
+                        parse_mode="html",
+                    )
+            else:
+                target_topic_id = int(tp.get("target_topic_id") or 0) if tp else 0
+                if target_topic_id <= 0:
+                    target_topic_id = await get_or_create_target_topic(
+                        self.bot_token,
+                        user_client,
+                        target_chat_id,
+                        src_top_title
+                    )
 
             # Define topic-level live progress callback
             async def _topic_prog_cb(top_name, cur_m, tot_m, top_cloned, file_name=None, cur_bytes=0, tot_bytes=0, phase="⚡ Processing", start_t=None,

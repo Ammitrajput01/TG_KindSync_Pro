@@ -292,3 +292,53 @@ async def test_clone_non_forum_channel_uses_reply_to_none(tmp_path, monkeypatch)
         per_topic_job=True,
     )
     assert captured_reply_to == [None]
+
+
+@pytest.mark.asyncio
+async def test_flatten_topic_mode_sends_subject_separators(tmp_path, monkeypatch):
+    import devi.operator.deep_cloner as dc
+
+    db_file = tmp_path / "test_flatten.sqlite"
+    monkeypatch.setattr(dc, "DB_PATH", db_file)
+    dc.init_clone_jobs_table()
+    job_id = dc.create_clone_job(12345, -100111, -100222, "full_group")
+
+    sent_headers = []
+    cloned_targets = []
+
+    class FakeClient:
+        async def get_entity(self, target):
+            return target
+        async def get_input_entity(self, target):
+            return target
+        async def __call__(self, req):
+            class _Res:
+                topics = [
+                    type("T", (), {"id": 10, "title": "Anatomy", "top_message": 10})(),
+                    type("T", (), {"id": 20, "title": "Physiology", "top_message": 20})(),
+                ]
+            if len(sent_headers) == 0 and len(cloned_targets) == 0:
+                return _Res()
+            return type("R", (), {"topics": []})()
+        async def send_message(self, peer, text, **kwargs):
+            sent_headers.append((kwargs.get("reply_to"), text))
+
+    engine = dc.DeepClonerEngine("dummy_token")
+
+    async def _fake_stream(**kwargs):
+        cloned_targets.append((kwargs["source_topic_id"], kwargs["target_topic_id"]))
+        return 1, 1
+
+    monkeypatch.setattr(engine, "clone_topic_stream", _fake_stream)
+    await engine._clone_entire_group_impl(
+        job_id=job_id,
+        user_client=FakeClient(),
+        source_chat_id=-100111,
+        target_chat_id=-100222,
+        flatten_topic_id=777,
+    )
+    assert cloned_targets == [(10, 777), (20, 777)]
+    subject_headers = [t for _, t in sent_headers if "SUBJECT:" in t]
+    assert len(subject_headers) == 2
+    assert "SUBJECT: Anatomy" in subject_headers[0]
+    assert "SUBJECT: Physiology" in subject_headers[1]

@@ -417,6 +417,11 @@ class AdminTelemetry:
                     await asyncio.sleep(0.5)
                 except Exception:
                     pass
+            # Prune old local backups beyond latest 7 snapshots
+            with suppress(Exception):
+                snaps = sorted(backup_dir.glob("history_core_backup_*.sqlite"), key=lambda p: p.stat().st_mtime, reverse=True)
+                for old_snap in snaps[7:]:
+                    old_snap.unlink(missing_ok=True)
         except Exception as e:
             logger.warning(f"Automated cloud backup skipped: {e}")
 
@@ -5498,6 +5503,12 @@ class TerminalPlatform:
             await self.scanner_multiple()
         else:
             await self.scanner_single()
+
+        # Auto-DLQ Self-Heal: run 1 bounded retry pass if dead_letter.jsonl has failed items
+        dlq_file = Path("dead_letter.jsonl")
+        if not self.cfg.run_dlq and dlq_file.exists() and dlq_file.stat().st_size > 0:
+            self.log("[cyan]🔄 Auto-DLQ Self-Heal: Retrying failed items from dead_letter.jsonl...[/]")
+            await self.scanner_dlq()
             
         if self.cfg.live_mode:
             self.log("[bold red]🔴 Catch-up scan complete. Live Listener is now 24/7 Active...[/]")

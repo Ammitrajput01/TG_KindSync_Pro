@@ -5270,3 +5270,27 @@ This log permanently documents root causes, architectural patterns, historical b
   - `devi/operator/telegram_bot.py`
   - `tests/test_deleted_radar_and_cache_sweeper.py`
   - `PROJECT_HISTORY_LOG.md`
+
+
+---
+
+## 📅 Log Entry: Thursday, 24 December 2026 | 09:05 PM
+
+### 67. All 5 "Set & Forget" Smart Automation Upgrades
+* **Implemented Changes**:
+  1. **Auto-DLQ Self-Heal**: `tg_kindsync_pro.py` `scanner()` automatically runs 1 bounded `scanner_dlq()` pass after catch-up scanning if `dead_letter.jsonl` is non-empty.
+  2. **YouTube Playlist Final Summary + Archive Fallback**: `devi/operator/telegram_bot.py` tracks skipped/private items, checks `archive.org/wayback/available`, and prints exact `Skipped / Unavailable` reasons at playlist end.
+  3. **Single-Topic Subject-Wise Flatten Mode (`flatten_topic_id`)**: `devi/operator/deep_cloner.py` (`clone_entire_group` / `_clone_entire_group_impl`) supports merging multi-topic groups into 1 target topic with `📚 SUBJECT: <Name> #<Tag>` dividers.
+  4. **Auto-Prune `db_backups/` Retention**: `tg_kindsync_pro.py` (`AdminTelemetry.send_cloud_backup`) retains only the latest `7` local SQLite snapshots.
+  5. **GitHub CI `F821` Guard**: `.github/workflows/tests.yml` now runs `ruff check --select F821` before `tests/run_all_tests.py`.
+* **Verification & Results**:
+  - `ruff check --select F821`: **All checks passed!**
+  - `pytest tests/test_deep_cloner.py`: **10 / 10 PASSED**
+  - `tests/run_all_tests.py`: **17 / 17 PASSED**
+* **Affected Files**:
+  - `tg_kindsync_pro.py`
+  - `devi/operator/telegram_bot.py`
+  - `devi/operator/deep_cloner.py`
+  - `.github/workflows/tests.yml`
+  - `tests/test_deep_cloner.py`
+  - `PROJECT_HISTORY_LOG.md`

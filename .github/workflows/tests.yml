@@ -26,7 +26,11 @@ jobs:
     - name: Install Python Dependencies
       run: |
         python -m pip install --upgrade pip
-        pip install -r requirements.txt
+        pip install -r requirements.txt ruff
+
+    - name: Static Undefined-Name Gate (F821)
+      run: |
+        ruff check --select F821 tg_kindsync_pro.py fast_transfer.py web_dashboard.py sentinel_observer.py devi/ scripts/
 
     - name: Run Master Test Suite (11 Verification Suites)
       run: |
