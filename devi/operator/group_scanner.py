@@ -120,10 +120,17 @@ def init_tables(conn: sqlite3.Connection, force: bool = False):
         _TABLES_INITIALIZED_PATHS.add(db_key)
 
 def clean_lecture_title(raw_title: str) -> str:
-    """Strips third-party bot handles (@AnandxBotss), promo watermarks, file extensions, and unclosed brackets."""
+    """Strips third-party bot handles, strip_words.txt tokens, underscores, file extensions, and promo watermarks."""
     if not raw_title:
         return "Lecture Material"
     t = str(raw_title).strip()
+    try:
+        from devi.operator.deep_cloner import sanitize_media_title
+        sanitized = sanitize_media_title(t)
+        if sanitized:
+            t = sanitized
+    except Exception:
+        t = t.replace("_", " ")
     # Strip file extensions
     for ext in [".mp4", ".pdf", ".mkv", ".m4a", ".mp3", ".avi", ".epub", ".docx", ".zip", ".rar"]:
         t = t.replace(ext, "").replace(ext.upper(), "")

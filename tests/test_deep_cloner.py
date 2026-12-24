@@ -356,3 +356,20 @@ def test_clean_cloned_caption_atf_yw12_shimperd_bold():
     assert "shimperd" not in low
     assert "uploaded by" not in low
     assert "🙂" not in cleaned
+
+
+def test_index_title_strips_underscores_and_watermarks():
+    from devi.operator.deep_cloner import sanitize_media_title
+    from devi.operator.group_scanner import clean_lecture_title
+
+    samples = [
+        ("Branches_of_Internal_&_External_Iliac_Arteries_atf_Yw12.mp4", "Branches of Internal & External Iliac Arteries"),
+        ("Chambers_of_the_Heart_&_Pulmonary_Circulation_yw_Yw12_S", "Chambers of the Heart & Pulmonary Circulation"),
+        ("Abdominal Aorta & Branches atf Yw12 Shimperd", "Abdominal Aorta & Branches"),
+        ("Branches of the External Carotid Artery yw Yw12 Shimper", "Branches of the External Carotid Artery"),
+        ("Coronary Circulation Clinical Correlates yw Yw12 Shimpe", "Coronary Circulation Clinical Correlates"),
+        ("Cranial_Nerve_VII_Facial_Clinical_Correlates_yw_Yw12_Sh", "Cranial Nerve VII Facial Clinical Correlates"),
+    ]
+    for raw, expected in samples:
+        assert sanitize_media_title(raw) == expected
+        assert clean_lecture_title(raw) == expected

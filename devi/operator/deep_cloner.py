@@ -338,36 +338,8 @@ def apply_anti_dmca_obfuscation(text: Optional[str]) -> str:
         res = re.sub(pattern, repl, res)
     return res
 
-def clean_cloned_caption(
-    raw_text: Optional[str],
-    orig_filename: Optional[str] = None,
-    topic_title: Optional[str] = None,
-    is_media: bool = False
-) -> str:
-    """
-    Cleans promotional watermarks, third-party handles, promo links,
-    strip_words.txt rules, formats proper 'Title: ...' and adds the
-    Kind Doctor study signature, with built-in Anti-DMCA Leet-Speak protection.
-    """
-    if not raw_text:
-        text = ""
-    else:
-        text = raw_text.strip()
-    
-    # 1. Remove promotional markdown links first: Join [Text](URL) For more / [Text](URL)
-    text = re.sub(r'(?i)(?:join\s+)?\[[^\]]*\]\([^\)]*\)(?:\s*(?:for\s+more|for\s+all|now))?', '', text)
-
-    # 2. Remove Google search redirects, protocol-relative URLs, and malformed url chaining
-    text = re.sub(r'(?i)(?:https?:)?//(?:www\.)?google\.[a-z.]+/url\?[^\s\"\'<>]+', '', text)
-    text = re.sub(r'(?i)(?:\)+|\]+)\s*:?//[^\s\"\'<>]+', '', text)
-    text = re.sub(r'(?i)(?:https?:)?//(?:www\.)?(?:google\.[a-z.]+|bit\.ly|tinyurl\.com|t\.co|medicalverse\.in)[^\s\"\'<>]*', '', text)
-    text = re.sub(r'(?i)(?:https?:)?//[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}(?:/[^\s\"\'<>]*)?', '', text)
-
-    # 3. Remove third-party invite/telegram links
-    text = re.sub(r'https?://(?:t(?:elegram)?\.me|telegram\.dog)/(?:joinchat/|\+)[a-zA-Z0-9_-]+', '', text)
-    text = re.sub(r'https?://(?:t(?:elegram)?\.me|telegram\.dog)/(?!c/|KindDoc)[a-zA-Z0-9_]{4,32}(?:/\d+)?', '', text)
-
-    # 4. Load unified strip rules (strip_words.txt + .env STRIP_WORDS via strip_sync)
+def _load_strip_rules() -> tuple[list[tuple[str, str]], list[str]]:
+    """Load unified strip/replace rules from strip_sync cache + .env STRIP_WORDS."""
     try:
         from devi.operator.strip_sync import get_parsed_rules_cached
         strips_base, replace_map = get_parsed_rules_cached()
@@ -403,45 +375,120 @@ def clean_cloned_caption(
             if wc and wc.lower() not in seen_s:
                 strips.append(wc)
                 seen_s.add(wc.lower())
+    return replaces, strips
 
-    if replaces or strips:
-        try:
-            # Apply replacements (longest first)
-            for old_w, new_w in sorted(replaces, key=lambda x: len(x[0]), reverse=True):
-                if not old_w:
-                    continue
-                if "@" in old_w:
-                    parts = [re.escape(p.strip()) for p in old_w.split("@")]
-                    pat = r"\s*@\s*".join(parts)
-                elif old_w.replace(" ", "").isalnum():
-                    pat = r"\b" + re.escape(old_w) + r"\b"
-                else:
-                    pat = re.escape(old_w)
-                text = re.sub(pat, new_w, text, flags=re.IGNORECASE)
 
-            # Apply strip words (longest first)
-            for w in sorted(strips, key=len, reverse=True):
-                if not w:
-                    continue
-                # Strip hashtag variants
-                if not w.startswith("#"):
-                    text = re.sub(r"(?i)#\s*" + re.escape(w), "", text)
-                    no_sp = w.replace(" ", "")
-                    if no_sp != w and len(no_sp) > 2:
-                        text = re.sub(r"(?i)#" + re.escape(no_sp) + r"\b", "", text)
-                        text = re.sub(r"(?i)#" + re.escape(w.replace(" ", "_")) + r"\b", "", text)
+def _apply_strip_rules(text: str) -> str:
+    """Apply strip_words.txt + .env STRIP_WORDS replacements and removals."""
+    if not text:
+        return ""
+    replaces, strips = _load_strip_rules()
+    if not (replaces or strips):
+        return text
+    try:
+        for old_w, new_w in sorted(replaces, key=lambda x: len(x[0]), reverse=True):
+            if not old_w:
+                continue
+            if "@" in old_w:
+                parts = [re.escape(p.strip()) for p in old_w.split("@")]
+                pat = r"\s*@\s*".join(parts)
+            elif old_w.replace(" ", "").isalnum():
+                pat = r"\b" + re.escape(old_w) + r"\b"
+            else:
+                pat = re.escape(old_w)
+            text = re.sub(pat, new_w, text, flags=re.IGNORECASE)
 
-                if "@" in w:
-                    parts = [re.escape(p.strip()) for p in w.split("@")]
-                    prefix = r"(?<![a-zA-Z0-9])"
-                    pat = prefix + r"\s*@\s*".join(parts) if parts[0] else prefix + r"@\s*" + parts[1]
-                elif any(ord(c) > 127 for c in w) or any(c in w for c in "/:.?#&=-"):
-                    pat = re.escape(w)
-                else:
-                    pat = r"\b" + re.escape(w) + r"\b"
-                text = re.sub(pat, "", text, flags=re.IGNORECASE)
-        except Exception as ex_strip:
-            logger.debug(f"Strip words load skipped: {ex_strip}")
+        for w in sorted(strips, key=len, reverse=True):
+            if not w:
+                continue
+            if not w.startswith("#"):
+                text = re.sub(r"(?i)#\s*" + re.escape(w), "", text)
+                no_sp = w.replace(" ", "")
+                if no_sp != w and len(no_sp) > 2:
+                    text = re.sub(r"(?i)#" + re.escape(no_sp) + r"\b", "", text)
+                    text = re.sub(r"(?i)#" + re.escape(w.replace(" ", "_")) + r"\b", "", text)
+
+            if "@" in w:
+                parts = [re.escape(p.strip()) for p in w.split("@")]
+                prefix = r"(?<![a-zA-Z0-9])"
+                pat = prefix + r"\s*@\s*".join(parts) if parts[0] else prefix + r"@\s*" + parts[1]
+            elif any(ord(c) > 127 for c in w) or any(c in w for c in "/:.?#&=-"):
+                pat = re.escape(w)
+            else:
+                pat = r"\b" + re.escape(w) + r"\b"
+            text = re.sub(pat, "", text, flags=re.IGNORECASE)
+    except Exception as ex_strip:
+        logger.debug(f"Strip words load skipped: {ex_strip}")
+    return text
+
+
+def sanitize_media_title(
+    raw_title: Optional[str],
+    orig_filename: Optional[str] = None,
+    topic_title: Optional[str] = None,
+) -> str:
+    """
+    Normalizes underscores, strips file extensions, watermark handles/brackets,
+    strip_words.txt tokens (including underscore-separated or truncated suffixes
+    like _atf_Yw12, _yw_Yw12_S, Shimper/Shimpe/Sh), for clean Captions & Index cards.
+    """
+    def _clean_candidate(val: Optional[str]) -> str:
+        s = (val or "").strip()
+        if not s:
+            return ""
+        t = re.sub(r'(?i)^[🎬📄📁🎥🖼️📑\s]*(?:title\s*[:\-\s]*)+', '', s).strip()
+        t = re.sub(r'(?i)(\.(mp4|mkv|pdf|avi|mov|mp3|zip|rar|tar|apk|webm|flv|m4v|opus|wav|ogg|iso|7z|epub|docx))+\s*$', '', t).strip()
+        # Normalize underscores to spaces BEFORE word-boundary strip_words matching
+        t = t.replace("_", " ")
+        t = re.sub(r'(?i)(?<![a-zA-Z0-9])@(?!Kinddoctor4u|KindDoc_bot|Ammitrajput1)[a-zA-Z0-9_]{3,32}\b', '', t)
+        t = re.sub(r'(?i)\([^\)]*(?:@|bot|share|join|\bwm\b|watermark|medical)[^\)]*\)', '', t)
+        t = re.sub(r'(?i)\[[^\]]*(?:@|bot|share|join|\bwm\b|watermark|medical)[^\]]*\]', '', t)
+        t = re.sub(r'(?i)\b(?:Uploaded by|Shared by|Join channel|For more lectures|Official channel|Join now)\b[:\s]*.*', '', t)
+        # Strip watermark chains + Telegram-truncated suffixes BEFORE _apply_strip_rules deletes yw/Yw12
+        t = re.sub(r'(?i)\b(?:atf|yw\d*)\b(?:\s+\b(?:atf|yw\d*|shimp\w*|sh|shi|shim|shimpe|shimper|shimperd|s)\b)*', '', t)
+        t = _apply_strip_rules(t)
+        t = re.sub(r'(?i)\b(?:shimp\w*|afratafreeh(?:\.com)?)\b', '', t)
+        t = re.sub(r'[ \t]{2,}', ' ', t).strip(" -_|.,")
+        return t
+
+    for cand in (raw_title, orig_filename, topic_title):
+        cleaned = _clean_candidate(cand)
+        if cleaned:
+            return cleaned
+    return ""
+
+
+def clean_cloned_caption(
+    raw_text: Optional[str],
+    orig_filename: Optional[str] = None,
+    topic_title: Optional[str] = None,
+    is_media: bool = False
+) -> str:
+    """
+    Cleans promotional watermarks, third-party handles, promo links,
+    strip_words.txt rules, formats proper 'Title: ...' and adds the
+    Kind Doctor study signature, with built-in Anti-DMCA Leet-Speak protection.
+    """
+    if not raw_text:
+        text = ""
+    else:
+        text = raw_text.strip()
+    
+    # 1. Remove promotional markdown links first: Join [Text](URL) For more / [Text](URL)
+    text = re.sub(r'(?i)(?:join\s+)?\[[^\]]*\]\([^\)]*\)(?:\s*(?:for\s+more|for\s+all|now))?', '', text)
+
+    # 2. Remove Google search redirects, protocol-relative URLs, and malformed url chaining
+    text = re.sub(r'(?i)(?:https?:)?//(?:www\.)?google\.[a-z.]+/url\?[^\s\"\'<>]+', '', text)
+    text = re.sub(r'(?i)(?:\)+|\]+)\s*:?//[^\s\"\'<>]+', '', text)
+    text = re.sub(r'(?i)(?:https?:)?//(?:www\.)?(?:google\.[a-z.]+|bit\.ly|tinyurl\.com|t\.co|medicalverse\.in)[^\s\"\'<>]*', '', text)
+    text = re.sub(r'(?i)(?:https?:)?//[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}(?:/[^\s\"\'<>]*)?', '', text)
+
+    # 3. Remove third-party invite/telegram links
+    text = re.sub(r'https?://(?:t(?:elegram)?\.me|telegram\.dog)/(?:joinchat/|\+)[a-zA-Z0-9_-]+', '', text)
+    text = re.sub(r'https?://(?:t(?:elegram)?\.me|telegram\.dog)/(?!c/|KindDoc)[a-zA-Z0-9_]{4,32}(?:/\d+)?', '', text)
+
+    # 4. Load and apply unified strip rules (strip_words.txt + .env STRIP_WORDS via strip_sync)
+    text = _apply_strip_rules(text)
 
     # 5. Remove third-party @bot and @channel handles (except bot's own brand)
     # Using negative lookbehind (?<![a-zA-Z0-9]) to ensure we never touch embedded leet-speak like M@rr0w or D@MS
@@ -491,19 +538,14 @@ def clean_cloned_caption(
             body_extra = t_lines[1].strip()
 
     if not title_val and orig_filename:
-        # Strip any duplicate or nested extensions from filename before forming title (e.g. 01_cvs_part1.mp4.mp4 -> 01_cvs_part1)
-        clean_stem = re.sub(r'(?i)(\.(mp4|mkv|pdf|avi|mov|mp3|zip|rar|tar|apk|webm|flv|m4v|opus|wav|ogg|iso|7z))+\s*$', '', orig_filename)
-        title_val = clean_stem.replace("_", " ").replace("-", " ").strip()
+        title_val = sanitize_media_title(orig_filename)
 
     if not title_val and topic_title:
         title_val = topic_title.strip()
 
-    # Clean file extensions if present in title (strip duplicate, repeated, or single extensions like .mp4.mp4, .pdf.pdf)
+    # Clean file extensions, underscore watermarks & strip_words if present in title
     if title_val:
-        title_val = re.sub(r'(?i)^[🎬📄📁🎥\s]*(?:title\s*[:\-\s]*)+', '', title_val).strip()
-        title_val = re.sub(r'(?i)(\.(mp4|mkv|pdf|avi|mov|mp3|zip|rar|tar|apk|webm|flv|m4v|opus|wav|ogg|iso|7z))+\s*$', '', title_val).strip()
-        title_val = re.sub(r'(?i)\b(?:atf|yw12|shimperd|afratafreeh)\b', '', title_val).strip()
-        title_val = re.sub(r'[ \t]{2,}', ' ', title_val).strip(" -_|.")
+        title_val = sanitize_media_title(title_val) or title_val
         title_val = apply_anti_dmca_obfuscation(title_val)
 
     formatted_parts = []
@@ -1405,11 +1447,16 @@ class DeepClonerEngine:
                             with suppress(Exception):
                                 from devi.operator.group_scanner import register_cloned_index_item
                                 _itype = "video" if getattr(msg, "video", None) else ("document" if getattr(msg, "document", None) else "photo")
+                                _idx_title = sanitize_media_title(
+                                    raw_text.split("\n")[0] if raw_text else None,
+                                    orig_filename=orig_filename,
+                                    topic_title=topic_title,
+                                ) or f"Lecture #{sent_media_msg.id}"
                                 register_cloned_index_item(
                                     chat_id=target_chat_id,
                                     topic_id=target_topic_id or 1,
                                     msg_id=sent_media_msg.id,
-                                    title=orig_filename or (raw_text.split("\n")[0] if raw_text else f"Lecture #{sent_media_msg.id}"),
+                                    title=_idx_title,
                                     topic_title=topic_title,
                                     item_type=_itype,
                                     icon="🎬" if _itype == "video" else ("📑" if _itype == "document" else "🖼️"),

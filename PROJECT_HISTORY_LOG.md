@@ -2,6 +2,17 @@
 
 This log permanently documents root causes, architectural patterns, historical bugs, and applied fixes across all systems.
 
+## 📅 Log Entry: Thursday, 24 December 2026 | 09:58 PM IST
+
+### 128. Fixed Index & Filename Underscore/Watermark Stripping (`atf`, `Yw12`, `yw`, `Shimperd`/`Shimper`/`Shimpe`)
+* **Forensic Root Causes**:
+  1. `devi/operator/deep_cloner.py` passed raw `orig_filename` / `raw_text.split("\n")[0]` directly to `register_cloned_index_item()`, bypassing `clean_cloned_caption()` and `strip_words.txt`.
+  2. `devi/operator/group_scanner.py` (`clean_lecture_title()`) only stripped `@handles`, `_wm`, `ss 6`, and extensions — it did not load `strip_words.txt` or normalize underscores (`_`) to spaces, so `\b` word-boundary regexes failed on `_atf_Yw12`, `_yw_Yw12_S`, `_yw_Yw12_Sh`, and Telegram-truncated `Shimper`/`Shimpe` suffixes.
+* **Applied Fixes**:
+  - `devi/operator/deep_cloner.py`: Extracted `_load_strip_rules()`, `_apply_strip_rules()`, and `sanitize_media_title()` (normalizes `_` to spaces before `strip_words.txt` matching, strips `atf`/`yw\d*`/`shimp\w*` + truncated `s`/`sh`... watermark chains, and falls back from empty `raw_title` to `orig_filename` / `topic_title`). Wired `sanitize_media_title()` into both `clean_cloned_caption()` and `register_cloned_index_item()`.
+  - `devi/operator/group_scanner.py`: Wired `sanitize_media_title()` into `clean_lecture_title()` so `register_cloned_index_item()`, `/scan`, and `/autoindex` all produce clean Index titles.
+  - `tests/test_deep_cloner.py`: Added `test_index_title_strips_underscores_and_watermarks`.
+
 ## 📅 Log Entry: Friday, 18 December 2026 | 02:45 PM IST
 
 ### 127. Local Upgrades & Remaining Audit Fixes (Not Yet Deployed to VPS)
