@@ -459,11 +459,11 @@ def clean_cloned_caption(
     # 7. Apply Permanent Anti-DMCA Brand Obfuscation (Leet-Speak Matrix) on clean educational content
     text = apply_anti_dmca_obfuscation(text)
     
-    # 8. Clean up stray punctuation lines, stray brackets & whitespace
+    # 8. Clean up stray punctuation lines, stray brackets, orphan emojis & whitespace
     valid_lines = []
     for line in text.splitlines():
         s = line.strip()
-        if re.match(r"^[\s\.\-_*~•:;|💎📇✦★#\(\)\[\]\{\}\\\/]+$", s):
+        if not s or re.match(r"^[\s\.\-_*~•:;|💎📇✦★#\(\)\[\]\{\}\\\/🙂😊😂🤣👍❤️🩺🔥✨⚡]+$", s):
             continue
         valid_lines.append(line)
     text = "\n".join(valid_lines)
@@ -502,6 +502,8 @@ def clean_cloned_caption(
     if title_val:
         title_val = re.sub(r'(?i)^[🎬📄📁🎥\s]*(?:title\s*[:\-\s]*)+', '', title_val).strip()
         title_val = re.sub(r'(?i)(\.(mp4|mkv|pdf|avi|mov|mp3|zip|rar|tar|apk|webm|flv|m4v|opus|wav|ogg|iso|7z))+\s*$', '', title_val).strip()
+        title_val = re.sub(r'(?i)\b(?:atf|yw12|shimperd|afratafreeh)\b', '', title_val).strip()
+        title_val = re.sub(r'[ \t]{2,}', ' ', title_val).strip(" -_|.")
         title_val = apply_anti_dmca_obfuscation(title_val)
 
     formatted_parts = []
@@ -1586,6 +1588,11 @@ class DeepClonerEngine:
 
         grand_total_cloned = 0
         for topic_idx, (src_top_id, src_top_title) in enumerate(discovered_topics, start=1):
+            if flatten_topic_id and int(flatten_topic_id) > 0:
+                t_low = (src_top_title or "").strip().lower()
+                if int(src_top_id) == 1 or t_low == "general" or "chat" in t_low or "discussion" in t_low:
+                    logger.info(f"⏭️ Skipping General/Chat topic #{src_top_id} ({src_top_title}) in flatten mode.")
+                    continue
             _sync_job_control_from_db(job_id)
             while _job_pause_flags.get(job_id) or _job_pause_flags.get(-1):
                 if _job_cancel_flags.get(job_id) or _job_cancel_flags.get(-1):

@@ -342,3 +342,17 @@ async def test_flatten_topic_mode_sends_subject_separators(tmp_path, monkeypatch
     assert len(subject_headers) == 2
     assert "SUBJECT: Anatomy" in subject_headers[0]
     assert "SUBJECT: Physiology" in subject_headers[1]
+
+
+def test_clean_cloned_caption_atf_yw12_shimperd_bold():
+    from devi.operator.deep_cloner import clean_cloned_caption
+
+    dirty = "Branches of Internal & External Iliac Arteries atf.mp4\n.\n.\nUploaded by Yw12🙂\n\nShimperd"
+    cleaned = clean_cloned_caption(dirty, is_media=True)
+    assert "Title: Branches of Internal & External Iliac Arteries" in cleaned
+    low = cleaned.lower()
+    assert "atf" not in low
+    assert "yw12" not in low
+    assert "shimperd" not in low
+    assert "uploaded by" not in low
+    assert "🙂" not in cleaned

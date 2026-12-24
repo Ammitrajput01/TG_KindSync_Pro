@@ -5294,3 +5294,24 @@ This log permanently documents root causes, architectural patterns, historical b
   - `.github/workflows/tests.yml`
   - `tests/test_deep_cloner.py`
   - `PROJECT_HISTORY_LOG.md`
+
+
+---
+
+## 📅 Log Entry: Thursday, 24 December 2026 | 09:22 PM
+
+### 68. `atf`/`Yw12`/`Shimperd` Strip + Bold Title Formatting & `flatten_topic_id` General/Chat Skip
+* **Implemented Changes**:
+  1. Added `Yw12`, `yw12`, `YW12`, `Uploaded by Yw12`, `AfraTafreeh`, `afratafreeh`, `AfraTafreeh.com` to `strip_words.txt`.
+  2. Updated `clean_cloned_caption()` in `devi/operator/deep_cloner.py` to strip standalone dot/punctuation/orphan-emoji lines (`🙂`), strip trailing `.mp4`/watermark tokens from titles, and output bold titles (`🎬 **Title:** **...**`).
+  3. Updated `_clone_entire_group_impl()` in `devi/operator/deep_cloner.py` to skip `General` (`id == 1`) and `Chat`/`Discussion` topics when `flatten_topic_id > 0`.
+  4. Added `test_clean_cloned_caption_atf_yw12_shimperd_bold` in `tests/test_deep_cloner.py`.
+* **Verification & Results**:
+  - `ruff check --select F821`: **All checks passed!**
+  - `pytest tests/test_deep_cloner.py`: **11 / 11 PASSED**.
+  - `tests/run_all_tests.py`: **17 / 17 PASSED**.
+* **Affected Files**:
+  - `strip_words.txt`
+  - `devi/operator/deep_cloner.py`
+  - `tests/test_deep_cloner.py`
+  - `PROJECT_HISTORY_LOG.md`
