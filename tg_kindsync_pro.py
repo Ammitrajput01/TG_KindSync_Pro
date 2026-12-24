@@ -10487,7 +10487,9 @@ async def start_platform(auto_start: bool = False):
                 cur_rules = os.getenv("FORWARDING_RULES", "").strip()
                 auto_routing = 2 if (cur_rules and ":" in cur_rules) else 1
                 console.print(f"\n[bold green]🚀 AUTO-START:[/] [cyan]Launching Real-Time Forwarding (Mode {auto_routing} - 40 Sockets, Strict Sequence)...[/]")
-                menu_result = (1, 40, True, None, auto_routing, False, True)
+                dlq_cli = "--dlq" in sys.argv
+                live_cli = "--no-live" not in sys.argv
+                menu_result = (1, 40, True, None, auto_routing, dlq_cli, live_cli)
             else:
                 menu_result = await run_menu(session_mgr)
             if menu_result is None:
