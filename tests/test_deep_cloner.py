@@ -252,3 +252,43 @@ async def test_group_clone_per_topic_resume_isolation(tmp_path, monkeypatch):
         per_topic_job=True,
     )
     assert captured_min_ids == [0]
+
+
+@pytest.mark.asyncio
+async def test_clone_non_forum_channel_uses_reply_to_none(tmp_path, monkeypatch):
+    import devi.operator.deep_cloner as dc
+
+    db_file = tmp_path / "test_channel_clone.sqlite"
+    monkeypatch.setattr(dc, "DB_PATH", db_file)
+    dc.init_clone_jobs_table()
+    job_id = dc.create_clone_job(12345, "@notebook_20th", -100564, "full_group")
+
+    captured_reply_to = []
+
+    class NonForumChannel:
+        forum = False
+        title = "Notebook 20th"
+
+    class FakeClient:
+        async def get_entity(self, target):
+            return NonForumChannel()
+        async def get_input_entity(self, target):
+            return NonForumChannel()
+        async def iter_messages(self, *args, **kwargs):
+            captured_reply_to.append(kwargs.get("reply_to"))
+            if False:
+                yield None
+
+    engine = dc.DeepClonerEngine("dummy_token")
+    await engine.clone_topic_stream(
+        job_id=job_id,
+        user_client=FakeClient(),
+        source_chat_id="@notebook_20th",
+        source_topic_id=1,
+        target_chat_id=-100564,
+        target_topic_id=999,
+        topic_title="Notebook 20th",
+        resume_min_id=0,
+        per_topic_job=True,
+    )
+    assert captured_reply_to == [None]

@@ -5233,3 +5233,22 @@ This log permanently documents root causes, architectural patterns, historical b
 * **Affected Files**:
   - `tg_kindsync_pro.py`
   - `PROJECT_HISTORY_LOG.md`
+
+
+---
+
+## 📅 Log Entry: Thursday, 24 December 2026 | 07:28 PM
+
+### 65. Fix Regular Channel Cloning `GetRepliesRequest` (`topic #1`) & Auto-Join in `deep_cloner.py`
+* **Root Cause & Symptoms**:
+  - Cloning any non-forum Telegram channel (e.g. `@notebook_20th`, Job `#30244`) failed with `Failed to read source topic #1: The message ID used in the peer was invalid (caused by GetRepliesRequest)` because `_clone_entire_group_impl` fell back to `source_topic_id=1` instead of `0`, causing `clone_topic_stream` to pass `reply_to=1` (`GetRepliesRequest`) on a non-forum channel.
+* **Permanent Fix**:
+  1. Changed non-forum fallback in `_clone_entire_group_impl` from `(1, ...)` to `(0, <Channel Title>)`.
+  2. Guarded `reply_to_filter` in `clone_topic_stream` so `source_topic_id == 1` only sets `reply_to=1` when `getattr(src_peer, "forum", False)` is `True` (otherwise `None`).
+  3. Added automatic `JoinChannelRequest(src_peer)` when `getattr(src_peer, "left", False)` is `True`.
+* **Verification & Results**:
+  - `ruff check --select F821 devi/operator/deep_cloner.py` + `pytest tests/test_deep_cloner.py` + `tests/run_all_tests.py`: **ALL PASSED**.
+* **Affected Files**:
+  - `devi/operator/deep_cloner.py`
+  - `tests/test_deep_cloner.py`
+  - `PROJECT_HISTORY_LOG.md`

@@ -1129,12 +1129,18 @@ class DeepClonerEngine:
         try:
             src_peer = await _safe_resolve_entity(user_client, source_chat_id)
             tgt_peer = await _safe_resolve_entity(user_client, target_chat_id)
+            if getattr(src_peer, "left", False):
+                with suppress(Exception):
+                    from telethon.tl.functions.channels import JoinChannelRequest
+                    await user_client(JoinChannelRequest(src_peer))
+                    src_peer = await _safe_resolve_entity(user_client, source_chat_id)
         except Exception as e:
             logger.error(f"Failed resolving entities for {source_chat_id} -> {target_chat_id}: {e}")
             return 0, 0
 
         last_progress_time = asyncio.get_event_loop().time()
-        reply_to_filter = source_topic_id if source_topic_id > 0 else None
+        is_forum_src = bool(getattr(src_peer, "forum", False))
+        reply_to_filter = source_topic_id if (source_topic_id > 1 or (source_topic_id == 1 and is_forum_src)) else None
         vrob = VirtualReorderBuffer(capacity=16)
         # Purge stale temp cache strictly for this job_id (never wipe concurrent jobs)
         with suppress(Exception):
@@ -1518,6 +1524,11 @@ class DeepClonerEngine:
         try:
             src_peer = await _safe_resolve_entity(user_client, source_chat_id)
             tgt_peer = await _safe_resolve_entity(user_client, target_chat_id)
+            if getattr(src_peer, "left", False):
+                with suppress(Exception):
+                    from telethon.tl.functions.channels import JoinChannelRequest
+                    await user_client(JoinChannelRequest(src_peer))
+                    src_peer = await _safe_resolve_entity(user_client, source_chat_id)
         except Exception as e:
             err = f"Access denied or invalid group ({e})"
             update_clone_job_progress(job_id, status="failed", error_msg=err)
@@ -1558,9 +1569,10 @@ class DeepClonerEngine:
                 logger.warning(f"GetForumTopicsRequest completed or not supported: {ex_t}")
                 break
 
-        # If no forum topics returned, treat as single general topic / regular channel
+        # If no forum topics returned, treat as single regular channel / non-forum group (topic_id=0 -> reply_to=None)
         if not discovered_topics:
-            discovered_topics = [(1, "General Discussion & Study Media")]
+            ch_title = getattr(src_peer, "title", None) or "Channel & Study Media"
+            discovered_topics = [(0, ch_title[:64])]
         else:
             # Sort topics ascending by topic ID to preserve natural curriculum sequence
             discovered_topics.sort(key=lambda x: x[0])
