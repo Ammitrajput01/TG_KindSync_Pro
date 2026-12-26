@@ -3333,21 +3333,21 @@ class DeviTelegramBot:
                 for m_id in self.master_admin_ids:
                     await self._send_message(session, m_id, admin_alert)
 
-                # Send Automatic Welcome & Setup Guide directly into the new group
+                # Send Automatic Welcome & Setup Guide directly into the new group (HTML preserves @_ underscores)
                 cur_uname = self.bot_username or "KindDoc_bot"
                 welcome_group_card = (
-                    f"🎉 **Kind Doctor Bot (@{cur_uname}) Successfully Activated!** 🩺\n"
+                    f"🎉 <b>Kind Doctor Bot (@{html.escape(cur_uname)}) Successfully Activated!</b> 🩺\n"
                     f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
-                    f"Namaste! **{title}** me study tools aur smart bot features activate ho chuke hain:\n\n"
-                    f"📑 **`/mainindex`** — Master Topic Directory (#A to #Z)\n"
-                    f"📖 **`/topicindex`** — Topic Study Index & Table of Contents\n"
-                    f"⚡ **`/scan`** — 1-Click Auto-Scan All Forum Topics & Lectures\n"
-                    f"🔍 **`/find <keyword>`** — Instant Search across all Notes & PDFs\n"
-                    f"🛡️ **Anti-Spam & Sangmata Radar** — Automatic Security Shield\n"
+                    f"Namaste! <b>{html.escape(title)}</b> me study tools aur smart bot features activate ho chuke hain:\n\n"
+                    f"📑 <code>/mainindex</code> — Master Topic Directory (#A to #Z)\n"
+                    f"📖 <code>/topicindex</code> — Topic Study Index &amp; Table of Contents\n"
+                    f"⚡ <code>/scan</code> — 1-Click Auto-Scan All Forum Topics &amp; Lectures\n"
+                    f"🔍 <code>/find &lt;keyword&gt;</code> — Instant Search across all Notes &amp; PDFs\n"
+                    f"🛡️ <b>Anti-Spam &amp; Sangmata Radar</b> — Automatic Security Shield\n"
                     f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
-                    f"💡 *Admin Tip:* Naye topics ya lectures add hone par bas `/scan` type karein auto-indexing ke liye! ✨"
+                    f"💡 <i>Admin Tip:</i> Naye topics ya lectures add hone par bas <code>/scan</code> type karein auto-indexing ke liye! ✨"
                 )
-                await self._send_message(session, chat_id, welcome_group_card)
+                await self._send_message(session, chat_id, welcome_group_card, parse_mode="HTML")
         except Exception as e:
             logger.warning(f"Error in _handle_my_chat_member: {e}")
 

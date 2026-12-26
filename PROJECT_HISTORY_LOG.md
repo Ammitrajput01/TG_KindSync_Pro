@@ -2,6 +2,12 @@
 
 This log permanently documents root causes, architectural patterns, historical bugs, and applied fixes across all systems.
 
+## 📅 Log Entry: Saturday, 26 December 2026 | 05:18 PM IST
+
+### 132. Fixed `@KindDoc_bot` Missing Underscore in Group Activation Welcome Card
+* **Forensic Root Cause**: `_handle_my_chat_member` in `devi/operator/telegram_bot.py` (`L3338`) sent `welcome_group_card` using default legacy Markdown (`parse_mode="Markdown"`), which stripped/corrupted the underscore in `@{cur_uname}` (`@KindDoc_bot` -> `@KindDocbot`).
+* **Applied Fix**: Switched `welcome_group_card` to `parse_mode="HTML"` with `html.escape()` so `@KindDoc_bot` always renders verbatim.
+
 ## 📅 Log Entry: Saturday, 26 December 2026 | 05:08 PM IST
 
 ### 131. Cloner Cancel-Flag Reset, Cancelled-vs-Completed Guard & Smart Tier-1 Fast Copy
