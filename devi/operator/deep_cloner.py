@@ -486,6 +486,10 @@ def clean_cloned_caption(
     else:
         text = raw_text.strip()
     
+    # 0. Strip existing Kind Doctor & Group Study Help signature lines before link/markdown cleanup
+    text = re.sub(r'(?im)^[^\n]*?(?:📚\s*)?\[?\*{0,2}Kind\s*Doctor\s*&?\s*Team\*{0,2}\]?(?:\([^\)]*\))?[^\n]*$', '', text)
+    text = re.sub(r'(?im)^[^\n]*?(?:💬\s*)?\[?\*{0,2}Group\s*Study\s*Help[^\n]*$', '', text)
+
     # 1. Remove promotional markdown links first: Join [Text](URL) For more / [Text](URL)
     text = re.sub(r'(?i)(?:join\s+)?\[[^\]]*\]\([^\)]*\)(?:\s*(?:for\s+more|for\s+all|now))?', '', text)
 
@@ -522,7 +526,7 @@ def clean_cloned_caption(
     valid_lines = []
     for line in text.splitlines():
         s = line.strip()
-        if not s or re.match(r"^[\s\.\-_*~•:;|💎📇✦★#\(\)\[\]\{\}\\\/🙂😊😂🤣👍❤️🩺🔥✨⚡]+$", s):
+        if not s or re.match(r"^[\s\.\-_*~•:;|💎📇✦★#\(\)\[\]\{\}\\\/🙂😊😂🤣👍❤️🩺🔥✨⚡📚💬📌🎬📄📁🎥]+$", s):
             continue
         valid_lines.append(line)
     text = "\n".join(valid_lines)
@@ -1242,6 +1246,8 @@ class DeepClonerEngine:
                         "all subjects index", "lecture index"
                     )
                     if _link_cnt >= 3 or (any(m in _low_txt for m in _idx_markers) and (_link_cnt >= 1 or "━━" in _chk_txt or len(_chk_txt.splitlines()) >= 4)):
+                        continue
+                    if any(b in _low_txt for b in ("auto-resuming clone job", "auto-resumed clone job", "deep cloner in progress", "topic completed:")):
                         continue
 
                 total_count += 1

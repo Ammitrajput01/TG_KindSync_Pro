@@ -385,3 +385,18 @@ def test_create_clone_job_clears_stale_cancel_flags(tmp_path, monkeypatch):
     assert dc.is_job_cancelled(jid) is False
     dc.cancel_clone_job(jid)
     assert dc.is_job_cancelled(jid) is True
+
+
+def test_clean_cloned_caption_no_orphan_signature_emojis():
+    from devi.operator.deep_cloner import clean_cloned_caption
+
+    already_tagged = (
+        "Title: Inguinal Canal\n\n"
+        "📚 [**Kind Doctor & Team**](https://t.me/be_as_kind)\n"
+        "💬 [**Group Study Help 😉**](https://t.me/KindDoc_bot)"
+    )
+    cleaned = clean_cloned_caption(already_tagged, is_media=True)
+    assert cleaned.count("📚") == 1
+    assert cleaned.count("💬") == 1
+    assert "\n📚\n" not in cleaned
+    assert "\n💬\n" not in cleaned

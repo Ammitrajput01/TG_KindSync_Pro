@@ -2,6 +2,12 @@
 
 This log permanently documents root causes, architectural patterns, historical bugs, and applied fixes across all systems.
 
+## 📅 Log Entry: Saturday, 26 December 2026 | 05:25 PM IST
+
+### 133. Fixed Orphan `📚` / `💬` Signature Emojis & Bot Status Re-Cloning
+* **Forensic Root Cause**: When cloning already-tagged media from `My Backup`, Step 1 of `clean_cloned_caption()` stripped `[**Kind Doctor & Team**](...)` and `[**Group Study Help 😉**](...)` markdown links *before* `body_clean`, leaving behind standalone `📚` and `💬` lines (which were missing from Step 8's orphan-emoji regex). Also `clone_topic_stream()` re-cloned `🔄 Auto-Resuming Clone Job` status messages.
+* **Applied Fix**: Stripped existing Kind Doctor / Group Study Help signature lines at Step 0 of `clean_cloned_caption()`, added `📚💬📌🎬📄📁🎥` to Step 8's orphan-emoji filter, and skipped internal bot status messages in `clone_topic_stream()`.
+
 ## 📅 Log Entry: Saturday, 26 December 2026 | 05:18 PM IST
 
 ### 132. Fixed `@KindDoc_bot` Missing Underscore in Group Activation Welcome Card
