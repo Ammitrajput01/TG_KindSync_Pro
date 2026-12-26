@@ -1,0 +1,48 @@
+========================================================================
+        ORACLE CLOUD VPS — OFFICIAL SERVER PROFILE & SPECIFICATIONS
+========================================================================
+
+1. LOCATION, REGION & TERMINAL IDENTITY
+------------------------------------------------------------------------
+- Cloud Provider        : Oracle Cloud Infrastructure (OCI)
+- Region                : ap-mumbai-1 (India West - Mumbai)
+- Availability Domain   : UlkV:AP-MUMBAI-1-AD-1
+- Fault Domain          : FAULT-DOMAIN-3
+- Public IPv4 Address   : 130.210.1.32
+- GeoIP Location        : Mumbai, Maharashtra, India (IN)
+- Network / ASN         : AS31898 Oracle Corporation
+- GeoIP Timezone        : Asia/Kolkata (IST)
+- Terminal Hostname     : kindsync
+- Terminal SSH User     : ubuntu
+- Terminal Prompt       : ubuntu@kindsync:~$
+- Terminal Connect Loc. : Mumbai, India (Direct SSH to 130.210.1.32;
+                          no UK/Russia/foreign jump host)
+- OS System Clock       : Etc/UTC (Standard Linux server UTC clock)
+
+2. HARDWARE & OPERATING SYSTEM SPECIFICATIONS
+------------------------------------------------------------------------
+- Instance Shape        : VM.Standard.A1.Flex (Ampere ARM64)
+- CPU Architecture      : aarch64 (ARM64)
+- CPU Model             : Neoverse-N1
+- vCPU Cores            : 1 vCPU
+- Total RAM             : 5.8 GiB (Used: ~1.1 GiB | Available: ~4.7 GiB)
+- Swap Memory           : 0 B
+- Root Storage (/dev/sda1) : 45 GB Total (~6.2 GB Used | ~38 GB Free | 14%)
+- Operating System      : Ubuntu 24.04.4 LTS
+- Linux Kernel          : 7.0.0-1013-oracle (SMP PREEMPT aarch64)
+
+3. PROJECT & SERVICE ARCHITECTURE
+------------------------------------------------------------------------
+- Project Directory     : /home/ubuntu/TG_KindSync_Pro
+- Bot Service           : tg-kinddoc-bot (systemd)
+- Forwarder Service     : tg-forwarder (systemd)
+- YouTube Proxy Service : tg-warp-proxy (127.0.0.1:40000 - used ONLY
+                          for yt-dlp YouTube downloads; main server &
+                          Telegram traffic runs directly on Mumbai IP)
+
+4. QUICK TERMINAL ACCESS (WINDOWS POWERSHELL / CMD)
+------------------------------------------------------------------------
+cd C:\TG_KindSync_Pro
+ssh -i oracle_key_latest.key ubuntu@130.210.1.32
+========================================================================
+

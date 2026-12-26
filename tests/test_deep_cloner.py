@@ -373,3 +373,15 @@ def test_index_title_strips_underscores_and_watermarks():
     for raw, expected in samples:
         assert sanitize_media_title(raw) == expected
         assert clean_lecture_title(raw) == expected
+
+
+def test_create_clone_job_clears_stale_cancel_flags(tmp_path, monkeypatch):
+    from devi.operator import deep_cloner as dc
+
+    monkeypatch.setattr(dc, "DB_PATH", str(tmp_path / "cancel_test.sqlite"))
+    dc._job_cancel_flags[1] = True
+    dc._job_cancel_flags[-1] = True
+    jid = dc.create_clone_job(user_id=1553619403, source_chat="-1005647230514", target_chat="-1004366864143")
+    assert dc.is_job_cancelled(jid) is False
+    dc.cancel_clone_job(jid)
+    assert dc.is_job_cancelled(jid) is True

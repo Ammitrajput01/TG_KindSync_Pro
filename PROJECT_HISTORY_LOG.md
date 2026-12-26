@@ -2,6 +2,19 @@
 
 This log permanently documents root causes, architectural patterns, historical bugs, and applied fixes across all systems.
 
+## 📅 Log Entry: Saturday, 26 December 2026 | 05:08 PM IST
+
+### 131. Cloner Cancel-Flag Reset, Cancelled-vs-Completed Guard & Smart Tier-1 Fast Copy
+* **Forensic Root Causes**:
+  1. `create_clone_job()` in `devi/operator/deep_cloner.py` did not clear stale `_job_cancel_flags[job_id]` / `-1` or `_job_pause_flags`, causing recycled/new jobs (e.g., `Job #1`) to auto-cancel in 2s.
+  2. Callers in `devi/operator/telegram_bot.py` (`_auto_resume_interrupted_clones`, `/clone`, `/clonetopic`) and `_clone_entire_group_impl()` did not check `is_job_cancelled(job_id)` after `clone_topic_stream()`, falsely marking cancelled jobs as `status="completed"` with `0` items.
+  3. `/clone` single-topic mode did not persist `target_topic_id` after creating the target topic or call `publish_topic_summary_and_index()`.
+  4. `THUMB_MODE="custom"` forced slow Tier-2 download+upload even for unrestricted (`noforwards=False`) sources whose media already had thumbnails (like `My Backup`).
+* **Applied Fixes**:
+  - `devi/operator/deep_cloner.py`: Reset cancel/pause flags in `create_clone_job()`, added `is_job_cancelled()`, added `target_topic_id` param to `update_clone_job_progress()`, added `_prefer_fast_tier1` for unrestricted sources with existing thumbs / `My Backup`, and marked cancelled group jobs `status="cancelled"`.
+  - `devi/operator/telegram_bot.py`: Persisted `target_topic_id`, checked `is_job_cancelled(job_id)` across all 3 callers, and wired `publish_topic_summary_and_index()` into `/clone` single-topic mode.
+  - `tests/test_deep_cloner.py`: Added `test_create_clone_job_clears_stale_cancel_flags`.
+
 ## 📅 Log Entry: Thursday, 24 December 2026 | 10:34 PM IST
 
 ### 130. Fixed Real-Time Group Media Indexer Overwriting Clean Cloned Index Titles

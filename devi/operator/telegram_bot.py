@@ -2410,6 +2410,7 @@ class DeviTelegramBot:
                         message_thread_id=p_thread
                     )
                     engine = DeepClonerEngine(self.token)
+                    from devi.operator.deep_cloner import is_job_cancelled
                     if j.get("job_type") != "full_group" and (j.get("job_type") == "topic" or tgt_top > 0):
                         real_title = j.get("current_topic_title") or await resolve_source_topic_title(u_cli, src_chat, src_top)
                         res = await engine.clone_topic_stream(
@@ -2422,12 +2423,20 @@ class DeviTelegramBot:
                             topic_title=real_title,
                         )
                         cloned_cnt = res[0] if isinstance(res, (tuple, list)) else (res.get("cloned", 0) if isinstance(res, dict) else int(res or 0))
-                        await asyncio.to_thread(update_clone_job_progress, jid, status="completed", completed_topics=1)
-                        await self._send_message(
-                            session, p_chat,
-                            f"✅ <b>Auto-Resumed Clone Job #{jid} Completed!</b> ({cloned_cnt} new items synced)",
-                            message_thread_id=p_thread
-                        )
+                        if is_job_cancelled(jid):
+                            await asyncio.to_thread(update_clone_job_progress, jid, status="cancelled")
+                            await self._send_message(
+                                session, p_chat,
+                                f"🛑 <b>Auto-Resumed Clone Job #{jid} Cancelled.</b> ({cloned_cnt} items synced before stop)",
+                                message_thread_id=p_thread
+                            )
+                        else:
+                            await asyncio.to_thread(update_clone_job_progress, jid, status="completed", completed_topics=1)
+                            await self._send_message(
+                                session, p_chat,
+                                f"✅ <b>Auto-Resumed Clone Job #{jid} Completed!</b> ({cloned_cnt} new items synced)",
+                                message_thread_id=p_thread
+                            )
                     else:
                         await engine.clone_entire_group(
                             job_id=jid,
@@ -11046,14 +11055,32 @@ class DeviTelegramBot:
                                     f"<i>(Aap jab chahe <code>/stopclone {job_id}</code> bhej kar stop kar sakte hain).</i>"
                                 )
 
+                            if resolved_tgt_top and resolved_tgt_top > 1:
+                                update_clone_job_progress(job_id, target_topic_id=resolved_tgt_top, current_topic_title=real_title)
                             cloned_res = await engine.clone_topic_stream(
                                 job_id, u_cl, src_chat_input, src_top, tgt_chat_input, resolved_tgt_top,
                                 topic_title=real_title,
                                 progress_callback=_topic_telemetry_cb
                             )
                             cloned = cloned_res[0] if isinstance(cloned_res, (tuple, list)) else (cloned_res or 0)
-                            update_clone_job_progress(job_id, status="completed", completed_topics=1)
-                            await self._send_message(session, chat_id, f"🎉 <b>Topic Clone Completed (Job #{job_id})!</b>\n\nCloned <code>{cloned}</code> items into <b>{html.escape(real_title)}</b>.", message_thread_id=thread_id)
+                            from devi.operator.deep_cloner import is_job_cancelled, publish_topic_summary_and_index
+                            if is_job_cancelled(job_id):
+                                update_clone_job_progress(job_id, status="cancelled")
+                                await self._send_message(session, chat_id, f"🛑 <b>Topic Clone Cancelled (Job #{job_id})</b> after <code>{cloned}</code> items.", message_thread_id=thread_id)
+                            else:
+                                update_clone_job_progress(job_id, status="completed", completed_topics=1)
+                                with suppress(Exception):
+                                    await publish_topic_summary_and_index(
+                                        bot_token=self.token,
+                                        user_client=u_cl,
+                                        target_chat_id=tgt_chat_input,
+                                        target_topic_id=resolved_tgt_top,
+                                        topic_title=real_title,
+                                        stats=dict(getattr(engine, "_last_topic_stats", None) or {"cloned": cloned}),
+                                        post_summary=(cloned > 0),
+                                        update_index=(cloned > 0),
+                                    )
+                                await self._send_message(session, chat_id, f"🎉 <b>Topic Clone Completed (Job #{job_id})!</b>\n\nCloned <code>{cloned}</code> items into <b>{html.escape(real_title)}</b>.", message_thread_id=thread_id)
                         except Exception as ex_t:
                             logger.error(f"Topic clone error: {ex_t}", exc_info=True)
                             update_clone_job_progress(job_id, status="failed", error_msg=str(ex_t))
@@ -11541,7 +11568,7 @@ class DeviTelegramBot:
                     )
 
             async def _run_topic_job():
-                from devi.operator.deep_cloner import update_clone_job_progress
+                from devi.operator.deep_cloner import update_clone_job_progress, is_job_cancelled
                 try:
                     c_count, t_count = await cloner.clone_topic_stream(
                         job_id=job_id,
@@ -11553,16 +11580,24 @@ class DeviTelegramBot:
                         topic_title=topic_name,
                         progress_callback=_single_topic_prog_cb
                     )
-                    update_clone_job_progress(job_id, status="completed", completed_topics=1)
-                    if init_msg:
-                        await self._edit_message(
-                            session, chat_id, init_msg,
-                            f"🎉 <b>Topic Clone Completed! (Job #{job_id})</b> 🚀\n\n"
-                            f"• <b>Topic:</b> <b>{html.escape(topic_name)}</b>\n"
-                            f"• <b>Cloned:</b> <code>{c_count}</code> / <code>{t_count}</code> messages\n"
-                            f"• <b>Forward Tags:</b> ❌ Completely Removed\n"
-                            f"• <b>Status:</b> 🟢 Ready in Destination Topic!"
-                        )
+                    if is_job_cancelled(job_id):
+                        update_clone_job_progress(job_id, status="cancelled")
+                        if init_msg:
+                            await self._edit_message(
+                                session, chat_id, init_msg,
+                                f"🛑 <b>Topic Clone Cancelled (Job #{job_id})</b>\n\n• <b>Cloned before stop:</b> <code>{c_count}</code> / <code>{t_count}</code> messages"
+                            )
+                    else:
+                        update_clone_job_progress(job_id, status="completed", completed_topics=1)
+                        if init_msg:
+                            await self._edit_message(
+                                session, chat_id, init_msg,
+                                f"🎉 <b>Topic Clone Completed! (Job #{job_id})</b> 🚀\n\n"
+                                f"• <b>Topic:</b> <b>{html.escape(topic_name)}</b>\n"
+                                f"• <b>Cloned:</b> <code>{c_count}</code> / <code>{t_count}</code> messages\n"
+                                f"• <b>Forward Tags:</b> ❌ Completely Removed\n"
+                                f"• <b>Status:</b> 🟢 Ready in Destination Topic!"
+                            )
                 except Exception as ex_tj:
                     logger.error(f"Topic clone job #{job_id} error: {ex_tj}", exc_info=True)
                     update_clone_job_progress(job_id, status="failed", error_msg=str(ex_tj))

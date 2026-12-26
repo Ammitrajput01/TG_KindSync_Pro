@@ -127,11 +127,16 @@ def create_clone_job(user_id: int, source_chat: str, target_chat: str, job_type:
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'running')
         """, (user_id, str(source_chat), str(target_chat), job_type, source_topic_id, target_topic_id, progress_msg_id, progress_chat_id))
         conn.commit()
-        return cur.lastrowid
+        new_id = cur.lastrowid
+        _job_cancel_flags[new_id] = False
+        _job_cancel_flags.pop(-1, None)
+        _job_pause_flags[new_id] = False
+        return new_id
 
 def update_clone_job_progress(job_id: int, cloned_inc: int = 0, last_msg_id: int = 0,
                               current_topic_title: str = None, completed_topics: int = None,
-                              total_topics: int = None, status: str = None, error_msg: str = None):
+                              total_topics: int = None, target_topic_id: int = None,
+                              status: str = None, error_msg: str = None):
     """Updates real-time progress checkpoint for a running clone job."""
     with sqlite_session(DB_PATH, timeout=20.0) as conn:
         updates = ["updated_at = CURRENT_TIMESTAMP"]
@@ -151,6 +156,9 @@ def update_clone_job_progress(job_id: int, cloned_inc: int = 0, last_msg_id: int
         if total_topics is not None:
             updates.append("total_topics = ?")
             params.append(total_topics)
+        if target_topic_id is not None:
+            updates.append("target_topic_id = ?")
+            params.append(int(target_topic_id))
         if status is not None:
             updates.append("status = ?")
             params.append(status)
@@ -283,6 +291,10 @@ def resume_clone_job(job_id: int):
 def cancel_clone_job(job_id: int):
     _job_cancel_flags[job_id] = True
     _job_pause_flags[job_id] = False
+
+
+def is_job_cancelled(job_id: int) -> bool:
+    return bool(_job_cancel_flags.get(job_id) or _job_cancel_flags.get(-1))
 
 def _sync_job_control_from_db(job_id: int):
     """Syncs cross-process pause/stop status from SQLite into in-memory flags."""
@@ -1282,7 +1294,14 @@ class DeepClonerEngine:
                             _is_prem = bool(user_client._cached_is_premium)
                             _max_allowed = (4000 if _is_prem else 2000) * 1024 * 1024
 
-                            if _is_non_file_media or thumb_mode != "custom" or not thumb_to_attach or file_size > _max_allowed:
+                            _src_unrestricted = not bool(getattr(src_peer, "noforwards", False))
+                            _has_existing_thumb = bool(
+                                getattr(getattr(msg, "video", None), "thumbs", None)
+                                or getattr(getattr(msg, "document", None), "thumbs", None)
+                            )
+                            _prefer_fast_tier1 = _src_unrestricted and (_has_existing_thumb or str(source_chat_id) == "-1005647230514")
+
+                            if _is_non_file_media or thumb_mode != "custom" or not thumb_to_attach or file_size > _max_allowed or _prefer_fast_tier1:
                                 try:
                                     # Tier 1: Instant Server-Side Cloud Pointer Copy (0.15s, 0 bytes bandwidth, 0 disk/RAM)
                                     sent_media_msg = await user_client.send_file(
@@ -1756,8 +1775,12 @@ class DeepClonerEngine:
             update_clone_job_progress(job_id, completed_topics=topic_idx)
             await asyncio.sleep(0.5)
 
-        update_clone_job_progress(job_id, status="completed", completed_topics=total_topics)
-        logger.info(f"🎉 Completed deep clone job #{job_id}! Total cloned: {grand_total_cloned} items across {total_topics} topics.")
+        if is_job_cancelled(job_id):
+            update_clone_job_progress(job_id, status="cancelled")
+            logger.info(f"🛑 Deep clone job #{job_id} stopped cleanly (cancelled).")
+        else:
+            update_clone_job_progress(job_id, status="completed", completed_topics=total_topics)
+            logger.info(f"🎉 Completed deep clone job #{job_id}! Total cloned: {grand_total_cloned} items across {total_topics} topics.")
 
         if progress_updater:
             with suppress(Exception):
