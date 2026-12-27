@@ -390,45 +390,74 @@ def _load_strip_rules() -> tuple[list[tuple[str, str]], list[str]]:
     return replaces, strips
 
 
+_STRIP_RULES_CACHE: dict = {"key": None, "compiled_replaces": [], "compiled_strips": []}
+
+
+def _load_compiled_strip_rules() -> tuple[list[tuple[re.Pattern, str]], list[tuple[re.Pattern, list[re.Pattern]]]]:
+    """Load and compile strip/replace rules once per strip_words.txt mtime + STRIP_WORDS env."""
+    strip_file = ROOT_DIR / "strip_words.txt"
+    try:
+        mtime = strip_file.stat().st_mtime if strip_file.exists() else 0.0
+    except OSError:
+        mtime = 0.0
+    env_strips = os.getenv("STRIP_WORDS", "").strip()
+    cache_key = (mtime, env_strips)
+    if _STRIP_RULES_CACHE["key"] == cache_key:
+        return _STRIP_RULES_CACHE["compiled_replaces"], _STRIP_RULES_CACHE["compiled_strips"]
+
+    replaces, strips = _load_strip_rules()
+    c_replaces: list[tuple[re.Pattern, str]] = []
+    for old_w, new_w in sorted(replaces, key=lambda x: len(x[0]), reverse=True):
+        if not old_w:
+            continue
+        if "@" in old_w:
+            parts = [re.escape(p.strip()) for p in old_w.split("@")]
+            pat = r"\s*@\s*".join(parts)
+        elif old_w.replace(" ", "").isalnum():
+            pat = r"\b" + re.escape(old_w) + r"\b"
+        else:
+            pat = re.escape(old_w)
+        c_replaces.append((re.compile(pat, re.IGNORECASE), new_w))
+
+    c_strips: list[tuple[re.Pattern, list[re.Pattern]]] = []
+    for w in sorted(strips, key=len, reverse=True):
+        if not w:
+            continue
+        hash_pats: list[re.Pattern] = []
+        if not w.startswith("#"):
+            hash_pats.append(re.compile(r"(?i)#\s*" + re.escape(w)))
+            no_sp = w.replace(" ", "")
+            if no_sp != w and len(no_sp) > 2:
+                hash_pats.append(re.compile(r"(?i)#" + re.escape(no_sp) + r"\b"))
+                hash_pats.append(re.compile(r"(?i)#" + re.escape(w.replace(" ", "_")) + r"\b"))
+        if "@" in w:
+            parts = [re.escape(p.strip()) for p in w.split("@")]
+            prefix = r"(?<![a-zA-Z0-9])"
+            pat = prefix + r"\s*@\s*".join(parts) if parts[0] else prefix + r"@\s*" + parts[1]
+        elif any(ord(c) > 127 for c in w) or any(c in w for c in "/:.?#&=-"):
+            pat = re.escape(w)
+        else:
+            pat = r"\b" + re.escape(w) + r"\b"
+        c_strips.append((re.compile(pat, re.IGNORECASE), hash_pats))
+
+    _STRIP_RULES_CACHE["key"] = cache_key
+    _STRIP_RULES_CACHE["compiled_replaces"] = c_replaces
+    _STRIP_RULES_CACHE["compiled_strips"] = c_strips
+    return c_replaces, c_strips
+
+
 def _apply_strip_rules(text: str) -> str:
-    """Apply strip_words.txt + .env STRIP_WORDS replacements and removals."""
+    """Apply mtime-cached compiled strip_words.txt + .env STRIP_WORDS rules."""
     if not text:
         return ""
-    replaces, strips = _load_strip_rules()
-    if not (replaces or strips):
-        return text
     try:
-        for old_w, new_w in sorted(replaces, key=lambda x: len(x[0]), reverse=True):
-            if not old_w:
-                continue
-            if "@" in old_w:
-                parts = [re.escape(p.strip()) for p in old_w.split("@")]
-                pat = r"\s*@\s*".join(parts)
-            elif old_w.replace(" ", "").isalnum():
-                pat = r"\b" + re.escape(old_w) + r"\b"
-            else:
-                pat = re.escape(old_w)
-            text = re.sub(pat, new_w, text, flags=re.IGNORECASE)
-
-        for w in sorted(strips, key=len, reverse=True):
-            if not w:
-                continue
-            if not w.startswith("#"):
-                text = re.sub(r"(?i)#\s*" + re.escape(w), "", text)
-                no_sp = w.replace(" ", "")
-                if no_sp != w and len(no_sp) > 2:
-                    text = re.sub(r"(?i)#" + re.escape(no_sp) + r"\b", "", text)
-                    text = re.sub(r"(?i)#" + re.escape(w.replace(" ", "_")) + r"\b", "", text)
-
-            if "@" in w:
-                parts = [re.escape(p.strip()) for p in w.split("@")]
-                prefix = r"(?<![a-zA-Z0-9])"
-                pat = prefix + r"\s*@\s*".join(parts) if parts[0] else prefix + r"@\s*" + parts[1]
-            elif any(ord(c) > 127 for c in w) or any(c in w for c in "/:.?#&=-"):
-                pat = re.escape(w)
-            else:
-                pat = r"\b" + re.escape(w) + r"\b"
-            text = re.sub(pat, "", text, flags=re.IGNORECASE)
+        c_replaces, c_strips = _load_compiled_strip_rules()
+        for pat, new_w in c_replaces:
+            text = pat.sub(new_w, text)
+        for pat, hash_pats in c_strips:
+            for hp in hash_pats:
+                text = hp.sub("", text)
+            text = pat.sub("", text)
     except Exception as ex_strip:
         logger.debug(f"Strip words load skipped: {ex_strip}")
     return text
@@ -807,17 +836,24 @@ async def publish_topic_summary_and_index(
     size_mb = float(stats.get("bytes", 0)) / (1024 * 1024)
     size_str = f"{size_mb / 1024:.2f} GB" if size_mb >= 1024 else f"{size_mb:.1f} MB"
 
+    _SHARED_BOT_HTTP_SESSION: Optional[aiohttp.ClientSession] = None
+
+    async def _get_bot_session() -> aiohttp.ClientSession:
+        nonlocal _SHARED_BOT_HTTP_SESSION
+        if _SHARED_BOT_HTTP_SESSION is None or _SHARED_BOT_HTTP_SESSION.closed:
+            _SHARED_BOT_HTTP_SESSION = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20))
+        return _SHARED_BOT_HTTP_SESSION
+
     async def _bot_post(method: str, payload: dict) -> Optional[dict]:
         if not bot_token:
             return None
         try:
-            async with aiohttp.ClientSession() as sess:
-                async with sess.post(
-                    f"https://api.telegram.org/bot{bot_token}/{method}",
-                    json=payload,
-                    timeout=aiohttp.ClientTimeout(total=20),
-                ) as resp:
-                    return await resp.json()
+            sess = await _get_bot_session()
+            async with sess.post(
+                f"https://api.telegram.org/bot{bot_token}/{method}",
+                json=payload,
+            ) as resp:
+                return await resp.json()
         except Exception:
             return None
 

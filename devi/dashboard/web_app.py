@@ -26,8 +26,8 @@ class DashboardApp:
     def _setup_routes(self):
         self.app.router.add_get("/", self.index_handler)
         self.app.router.add_get("/api/status", self.status_api)
-        self.app.router.add_get("/api/proposal/{id}/approve", self.approve_api)
-        self.app.router.add_get("/api/proposal/{id}/reject", self.reject_api)
+        self.app.router.add_post("/api/proposal/{id}/approve", self.approve_api)
+        self.app.router.add_post("/api/proposal/{id}/reject", self.reject_api)
 
     async def index_handler(self, request):
         await self.memory.initialize()
@@ -81,8 +81,10 @@ class DashboardApp:
             pid_safe = int(p['id'])
             prop_rows += (
                 f"<tr><td>{html_lib.escape(str(p['title']))}</td>"
-                f"<td><a href='/api/proposal/{pid_safe}/approve' class='btn'>Approve</a> "
-                f"<a href='/api/proposal/{pid_safe}/reject' class='btn btn-danger'>Reject</a></td></tr>"
+                f"<td><form method='post' action='/api/proposal/{pid_safe}/approve' style='display:inline;'>"
+                f"<button type='submit' class='btn'>Approve</button></form> "
+                f"<form method='post' action='/api/proposal/{pid_safe}/reject' style='display:inline;'>"
+                f"<button type='submit' class='btn btn-danger'>Reject</button></form></td></tr>"
             )
         if proposals:
             proposals_block = (

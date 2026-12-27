@@ -14522,7 +14522,8 @@ class DeviTelegramBot:
                     continue
 
             cleaned_locks = []
-            for pat in ["*.session-journal", "*.session-wal", "*.session-shm", "history_core.sqlite-journal", "engine.lock"]:
+            # Never unlink live SQLite *-wal / *-shm / *-journal files (causes DB corruption).
+            for pat in ["engine.lock"]:
                 for f in BASE_PROJECT_DIR.glob(pat):
                     try:
                         f.unlink(missing_ok=True)

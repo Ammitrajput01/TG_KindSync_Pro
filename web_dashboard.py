@@ -3083,6 +3083,11 @@ class DashboardServer:
                     self._send_raw(writer, 200, "application/json", json.dumps({"authenticated": True, "username": sess["username"], "role": sess["role"]}).encode("utf-8"))
                 else:
                     self._send_raw(writer, 401, "application/json", json.dumps({"authenticated": False}).encode("utf-8"))
+            elif path.startswith("/api/") and not any(
+                line.lower().startswith("authorization: bearer ") and self.auth_mgr.verify_token(line.split(" ", 2)[2].strip())
+                for line in lines
+            ):
+                self._send_raw(writer, 401, "application/json", json.dumps({"error": "Unauthorized"}).encode("utf-8"))
             elif path == "/api/auth/users":
                 self._send_raw(writer, 200, "application/json", json.dumps({"users": self.auth_mgr.list_users()}).encode("utf-8"))
             elif path == "/api/auth/create_user" and method == "POST":
@@ -3212,8 +3217,8 @@ class DashboardServer:
             f"Content-Type: {content_type}\r\n"
             f"Content-Length: {len(body)}\r\n"
             f"Connection: close\r\n"
-            f"Access-Control-Allow-Origin: *\r\n"
-            f"Access-Control-Allow-Headers: *\r\n"
+            f"Access-Control-Allow-Origin: http://127.0.0.1:8080\r\n"
+            f"Access-Control-Allow-Headers: Authorization, Content-Type\r\n"
             f"Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n\r\n"
         )
         writer.write(header.encode("utf-8") + body)

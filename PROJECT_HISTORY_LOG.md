@@ -2,6 +2,15 @@
 
 This log permanently documents root causes, architectural patterns, historical bugs, and applied fixes across all systems.
 
+## 📅 Log Entry: Sunday, 27 December 2026 | 11:28 PM IST
+
+### 135. Phase 1 Optimization & Hardening: SQLite WAL, `fast_transfer` WeakKeyCache, Compiled Strip-Words & Dashboard Auth
+* **Applied Upgrades**:
+  1. **SQLite WAL Safety (`devi/memory/sqlite_factory.py`, `devi/operator/telegram_bot.py`)**: Tuned `wal_autocheckpoint=5000`, added `immediate=True` (`BEGIN IMMEDIATE`) option to `sqlite_session()`, and removed dangerous `*.session-wal`/`*-shm`/`*-journal` `Path.unlink()` calls from `/kill_all`.
+  2. **1-vCPU MTProto & Auth Cache Fix (`fast_transfer.py`)**: Replaced `id(client)` cache keys in `_DC_AUTH_CACHE` / `_DC_AUTH_LOCKS` with `weakref.WeakKeyDictionary` (prevents GC address-reuse key collisions) and capped `get_optimal_connections()` to `6` when `os.cpu_count() <= 2`.
+  3. **Compiled Strip-Words & Shared HTTP Session (`devi/operator/deep_cloner.py`)**: Added `mtime + STRIP_WORDS` compiled regex cache (`_load_compiled_strip_rules()`) eliminating per-message sorting/compilation, and reused `aiohttp.ClientSession` in `publish_topic_summary_and_index()`.
+  4. **Dashboard Security (`web_dashboard.py`, `devi/dashboard/web_app.py`)**: Enforced Bearer token auth on raw-socket fallback `/api/*` routes, restricted CORS origin in `_send_raw`, and converted `/api/proposal/{id}/approve|reject` from GET links to POST forms.
+
 ## 📅 Log Entry: Sunday, 27 December 2026 | 10:25 PM IST
 
 ### 134. Dual-HQ Split: Routed Deleted Radar & Security Deletes to `-1005849646055`

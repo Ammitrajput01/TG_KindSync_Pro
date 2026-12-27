@@ -31,7 +31,7 @@ def connect_sqlite(
         with suppress(Exception):
             conn.execute("PRAGMA synchronous=NORMAL;")
         with suppress(Exception):
-            conn.execute("PRAGMA wal_autocheckpoint=500;")
+            conn.execute("PRAGMA wal_autocheckpoint=5000;")
     with suppress(Exception):
         import os
         _is_termux = bool(os.environ.get("TERMUX_VERSION") or os.environ.get("PREFIX", "").startswith("/data/data/com.termux"))
@@ -47,10 +47,13 @@ def sqlite_session(
     db_path: Union[str, Path] = DEFAULT_DB_PATH,
     timeout: float = 30.0,
     read_only: bool = False,
+    immediate: bool = False,
 ) -> Iterator[sqlite3.Connection]:
     """Context manager that opens a tuned SQLite connection and always closes it on exit."""
     conn = connect_sqlite(db_path=db_path, timeout=timeout, read_only=read_only)
     try:
+        if immediate and not read_only:
+            conn.execute("BEGIN IMMEDIATE;")
         yield conn
         if not read_only and conn.in_transaction:
             conn.commit()

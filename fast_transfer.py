@@ -212,8 +212,31 @@ def _tune_connection_socket(conn) -> None:
         pass
 
 
-_DC_AUTH_CACHE: dict = {}
-_DC_AUTH_LOCKS: dict = {}
+import weakref
+
+_DC_AUTH_CACHE: "weakref.WeakKeyDictionary[TelegramClient, dict[int, tuple[object, float]]]" = weakref.WeakKeyDictionary()
+_DC_AUTH_LOCKS: "weakref.WeakKeyDictionary[TelegramClient, dict[tuple[int, int], asyncio.Lock]]" = weakref.WeakKeyDictionary()
+
+
+def _get_dc_auth_entry(client: TelegramClient, dc_id: int):
+    per_client = _DC_AUTH_CACHE.get(client)
+    if not per_client:
+        return None
+    cached = per_client.get(int(dc_id))
+    if cached and (time.monotonic() - cached[1]) < 300.0:
+        return cached[0]
+    return None
+
+
+def _set_dc_auth_entry(client: TelegramClient, dc_id: int, auth_key: object) -> None:
+    per_client = _DC_AUTH_CACHE.setdefault(client, {})
+    per_client[int(dc_id)] = (auth_key, time.monotonic())
+
+
+def _get_dc_auth_lock(client: TelegramClient, loop_id: int, dc_id: int) -> asyncio.Lock:
+    per_client = _DC_AUTH_LOCKS.setdefault(client, {})
+    return per_client.setdefault((int(loop_id), int(dc_id)), asyncio.Lock())
+
 
 class ParallelTransferrer:
     """
@@ -229,8 +252,7 @@ class ParallelTransferrer:
         if not dc_id or client.session.dc_id == dc_id:
             self.auth_key = client.session.auth_key
         else:
-            cached = _DC_AUTH_CACHE.get((id(client), int(self.dc_id)))
-            self.auth_key = cached[0] if (cached and (time.monotonic() - cached[1]) < 300.0) else None
+            self.auth_key = _get_dc_auth_entry(client, int(self.dc_id))
         self.senders: List[Union[DownloadSender, UploadSender]] = []
         self.upload_ticker = 0
 
@@ -244,15 +266,17 @@ class ParallelTransferrer:
 
     @staticmethod
     def get_optimal_connections(file_size: int, max_connections: int = 12) -> int:
-        """Determines connection count based on file size."""
+        """Determines connection count based on file size and available CPU cores."""
+        cpus = os.cpu_count() or 2
+        effective_max = min(max_connections, 6) if cpus <= 2 else max_connections
         if file_size < 5 * 1024 * 1024:
             return 2
         elif file_size < 20 * 1024 * 1024:
-            return min(4, max_connections)
+            return min(4, effective_max)
         elif file_size < 100 * 1024 * 1024:
-            return min(8, max_connections)
+            return min(8, effective_max)
         else:
-            return max_connections
+            return effective_max
 
     async def _create_sender(self) -> MTProtoSender:
         dc = await self.client._get_dc(self.dc_id)
@@ -272,13 +296,11 @@ class ParallelTransferrer:
         _tune_connection_socket(conn)
 
         if not self.auth_key:
-            cache_key = (id(self.client), int(self.dc_id))
-            lock_key = (id(self.loop), id(self.client), int(self.dc_id))
-            lock = _DC_AUTH_LOCKS.setdefault(lock_key, asyncio.Lock())
+            lock = _get_dc_auth_lock(self.client, id(self.loop), int(self.dc_id))
             async with lock:
-                cached = _DC_AUTH_CACHE.get(cache_key)
-                if cached and (time.monotonic() - cached[1]) < 300.0:
-                    self.auth_key = cached[0]
+                cached_key = _get_dc_auth_entry(self.client, int(self.dc_id))
+                if cached_key is not None:
+                    self.auth_key = cached_key
                     sender.auth_key = self.auth_key
                 else:
                     import copy
@@ -291,7 +313,7 @@ class ParallelTransferrer:
                     await sender.send(req)
                     self.auth_key = sender.auth_key
                     if self.auth_key:
-                        _DC_AUTH_CACHE[cache_key] = (self.auth_key, time.monotonic())
+                        _set_dc_auth_entry(self.client, int(self.dc_id), self.auth_key)
 
         return sender
 
