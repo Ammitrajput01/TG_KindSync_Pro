@@ -171,7 +171,7 @@ PUBLIC_ALLOWED_COMMANDS = (
     "/userinfo", "/whois", "/botinfo", "/about",
     "/engine", "/status", "/polyglot", "/accelerator", "/backup", "/clean", "/cleanbot", "/sangmata",
     "/vps", "/vpsstatus", "/live", "/vpslive", "/vpsflush", "/flushvps",
-    "/udemy_cookie", "/udemy_run", "/udemy_status",
+    "/udemy", "/udemy_cookie", "/udemy_run", "/udemy_status",
     "/phone", "/email", "/phonelookup", "/emaillookup",
     "/calc", "/dose", "/formula", "/score",
     "/bmi", "/bsa", "/gfr", "/pedia", "/burns", "/uop", "/edd", "/psm",
@@ -4967,6 +4967,63 @@ class DeviTelegramBot:
                 ]
             }
             return text, kb
+
+    async def _render_udemy_panel(
+        self,
+        session: aiohttp.ClientSession,
+        chat_id: int,
+        thread_id: Optional[int] = None,
+        edit_msg_id: Optional[int] = None,
+    ):
+        from devi.operator.udemy_enroller import get_udemy_stats
+        import subprocess
+        st = await asyncio.to_thread(get_udemy_stats)
+        t_chk = await asyncio.to_thread(
+            subprocess.run, ["systemctl", "is-active", "tg-udemy-enroller.timer"], capture_output=True, text=True
+        )
+        timer_on = (t_chk.stdout or "").strip() == "active"
+        src_lines = []
+        for s_name, s_counts in (st.get("by_source") or {}).items():
+            e_c = s_counts.get("enrolled", 0)
+            o_c = s_counts.get("already_owned", 0)
+            x_c = s_counts.get("expired_or_paid", 0)
+            f_c = s_counts.get("failed", 0)
+            src_lines.append(f"  • <b>{html.escape(s_name)}:</b> ✅{e_c} | ♻️{o_c} | ⏳{x_c} | ⚠️{f_c}")
+        src_block = "\n".join(src_lines) if src_lines else "  <i>No source history yet.</i>"
+        panel = (
+            f"🎓 <b>Udemy 24h Auto-Enroller Command Center</b>\n"
+            f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"👤 <b>Account:</b> <code>{html.escape(st.get('account_name') or 'Not Linked')}</code>\n"
+            f"🔐 <b>Session:</b> <code>{html.escape(st.get('status', 'missing'))}</code> | "
+            f"⏰ <b>24h Timer:</b> <code>{'ACTIVE 🟢' if timer_on else 'PAUSED ⏸️'}</code>\n"
+            f"✅ <b>Total Enrolled:</b> <code>{st.get('total_enrolled', 0)}</code> | "
+            f"♻️ <b>Owned:</b> <code>{st.get('total_owned', 0)}</code>\n"
+            f"⏳ <b>Expired/Paid:</b> <code>{st.get('total_expired', 0)}</code> | "
+            f"⚠️ <b>Failed:</b> <code>{st.get('total_failed', 0)}</code>\n"
+            f"📊 <b>Last Run:</b> <code>{html.escape(st.get('last_run_summary') or 'Never')}</code>\n\n"
+            f"🌐 <b>Sources Breakdown (7 Active):</b>\n{src_block}\n"
+        )
+        kb = {
+            "inline_keyboard": [
+                [
+                    {"text": "🚀 Run Now", "callback_data": "udemy:run"},
+                    {"text": "🔄 Retry Failed", "callback_data": "udemy:retry_failed"},
+                ],
+                [
+                    {"text": "📚 Recent Enrolled", "callback_data": "udemy:recent"},
+                    {"text": "⏸️ Pause 24h" if timer_on else "▶️ Resume 24h", "callback_data": "udemy:toggle_timer"},
+                ],
+                [
+                    {"text": "🔑 Cookie Guide", "callback_data": "udemy:cookie_help"},
+                    {"text": "📊 Refresh", "callback_data": "udemy:refresh"},
+                ],
+            ]
+        }
+        if edit_msg_id:
+            await self._edit_message(session, chat_id, edit_msg_id, panel, parse_mode="HTML", reply_markup=kb)
+        else:
+            await self._send_message(session, chat_id, panel, message_thread_id=thread_id, parse_mode="HTML", reply_markup=kb)
+
     async def _render_main_menu(
         self,
         session: aiohttp.ClientSession,
@@ -5130,6 +5187,70 @@ class DeviTelegramBot:
         cb_from = from_user
         chat_id = cb_msg.get("chat", {}).get("id")
         thread_id = cb_msg.get("message_thread_id")
+
+        if data.startswith("udemy:"):
+            if not self.is_admin(admin_id):
+                await session.post(f"https://api.telegram.org/bot{self.token}/answerCallbackQuery", json={
+                    "callback_query_id": cb_id, "text": "⛔ Master Admins only.", "show_alert": True
+                })
+                return
+            action = data.split(":", 1)[1]
+            msg_id = cb_msg.get("message_id")
+            from devi.operator.udemy_enroller import (
+                clear_failed_udemy_history,
+                get_udemy_stats,
+                run_udemy_auto_enroll_async,
+            )
+            if action == "refresh":
+                await session.post(f"https://api.telegram.org/bot{self.token}/answerCallbackQuery", json={
+                    "callback_query_id": cb_id, "text": "Refreshed ✅"
+                })
+                await self._render_udemy_panel(session, chat_id, thread_id=thread_id, edit_msg_id=msg_id)
+            elif action == "run":
+                await session.post(f"https://api.telegram.org/bot{self.token}/answerCallbackQuery", json={
+                    "callback_query_id": cb_id, "text": "🚀 Udemy Auto-Enroller started! Report DM me aayega."
+                })
+                async def _bg_u_run():
+                    await run_udemy_auto_enroll_async(max_enrollments=0, notify_telegram=True)
+                self.create_tracked_task(_bg_u_run())
+            elif action == "retry_failed":
+                cleared = await asyncio.to_thread(clear_failed_udemy_history)
+                await session.post(f"https://api.telegram.org/bot{self.token}/answerCallbackQuery", json={
+                    "callback_query_id": cb_id, "text": f"Cleared {cleared} failed items & retrying 🚀"
+                })
+                async def _bg_u_retry():
+                    await run_udemy_auto_enroll_async(max_enrollments=0, notify_telegram=True)
+                self.create_tracked_task(_bg_u_retry())
+            elif action == "recent":
+                st = await asyncio.to_thread(get_udemy_stats)
+                rec = st.get("recent_enrolled") or []
+                txt_rec = "📚 <b>Last 10 Newly Enrolled Courses:</b>\n\n" + (
+                    "\n".join(f"• {html.escape(r['title'][:60])} <i>[{html.escape(r['source'])}]</i>" for r in rec)
+                    if rec else "<i>Abhi koi naya course is run me enroll nahi hua hai.</i>"
+                )
+                await session.post(f"https://api.telegram.org/bot{self.token}/answerCallbackQuery", json={"callback_query_id": cb_id})
+                await self._send_message(session, chat_id, txt_rec, message_thread_id=thread_id, parse_mode="HTML")
+            elif action == "toggle_timer":
+                import subprocess
+                chk = await asyncio.to_thread(subprocess.run, ["systemctl", "is-active", "tg-udemy-enroller.timer"], capture_output=True, text=True)
+                is_on = (chk.stdout or "").strip() == "active"
+                cmd_act = "disable" if is_on else "enable"
+                await asyncio.to_thread(subprocess.run, ["sudo", "systemctl", cmd_act, "--now", "tg-udemy-enroller.timer"], capture_output=True, text=True)
+                await session.post(f"https://api.telegram.org/bot{self.token}/answerCallbackQuery", json={
+                    "callback_query_id": cb_id, "text": f"24h Timer {'Paused ⏸️' if is_on else 'Resumed ▶️'}"
+                })
+                await self._render_udemy_panel(session, chat_id, thread_id=thread_id, edit_msg_id=msg_id)
+            elif action == "cookie_help":
+                await session.post(f"https://api.telegram.org/bot{self.token}/answerCallbackQuery", json={"callback_query_id": cb_id})
+                await self._send_message(
+                    session, chat_id,
+                    "🔑 <b>Udemy Cookie Refresh Guide</b>\n"
+                    "1. Browser me <code>udemy.com</code> par <b>F12 ➔ Application ➔ Cookies</b> kholein.\n"
+                    "2. <code>access_token</code> aur <code>client_id</code> copy karke yahan bhejein:\n"
+                    "<code>/udemy_cookie &lt;access_token&gt; &lt;client_id&gt;</code>",
+                    message_thread_id=thread_id, parse_mode="HTML"
+                )
+            return
 
         # 4-Tab Navigation Header Interceptor (Zero-Scroll UI)
         if data.startswith("menu_tab_"):
@@ -8812,7 +8933,6 @@ class DeviTelegramBot:
                 "📦 <b>Kind Doctor Deep Cloner & Forum Topic Mirroring Guide</b> 🩺\n"
                 "━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
                 "Kind Doctor Bot me 2 powerful clone modes hain: <b>1-Click Direct Copy</b> aur <b>Deep Forum/Topic Auto-Clone Engine</b>.\n\n"
-                "🚀 <b>FEATURE 1: Deep Forum & Topic Cloner (Unlimited Msgs & Topics)</b>\n"
                 "Yeh engine pure group ke saare topics (1 to 2000+) automatically target group me create karta hai aur har topic ka data forward tags strip karke clone karta hai:\n"
                 "• <b>Full Clone Syntax:</b>\n"
                 "  <code>/clone &lt;source_chat_id/link&gt; &lt;target_chat_id/link&gt;</code>\n"
@@ -14489,13 +14609,12 @@ class DeviTelegramBot:
                 logger.error(f"Backup generation failed: {e}")
                 await self._send_message(session, chat_id, f"❌ **Backup generation failed:** {e}", message_thread_id=thread_id)
 
-        elif cmd in ("/udemy_cookie", "/udemy_run", "/udemy_status"):
+        elif cmd in ("/udemy", "/udemy_cookie", "/udemy_run", "/udemy_status"):
             if not self.is_admin(admin_id):
                 await self._send_message(session, chat_id, "⛔ Restricted to Master Admins.", message_thread_id=thread_id)
                 return
             from devi.operator.udemy_enroller import (
                 _make_http_session,
-                get_udemy_stats,
                 parse_udemy_cookie_input,
                 run_udemy_auto_enroll_async,
                 save_udemy_credentials,
@@ -14526,21 +14645,11 @@ class DeviTelegramBot:
                 await self._send_message(
                     session, chat_id,
                     f"✅ <b>Udemy Session Linked!</b>\n👤 Account: <code>{html.escape(info_sess)}</code>\n"
-                    "⏰ Auto-enroller har 24h par chalega. Turant chalane ke liye <code>/udemy_run</code> bhejein.",
+                    "⏰ Auto-enroller har 24h par chalega. Control panel ke liye <code>/udemy</code> bhejein.",
                     message_thread_id=thread_id, parse_mode="HTML"
                 )
-            elif cmd == "/udemy_status":
-                st = await asyncio.to_thread(get_udemy_stats)
-                await self._send_message(
-                    session, chat_id,
-                    f"🎓 <b>Udemy 24h Auto-Enroller Status</b>\n"
-                    f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
-                    f"• <b>Session:</b> <code>{html.escape(st['status'])}</code> ({html.escape(st['account_name'] or 'N/A')})\n"
-                    f"• <b>Total Enrolled:</b> <code>{st['total_enrolled']}</code>\n"
-                    f"• <b>Already Owned Skipped:</b> <code>{st['total_owned']}</code>\n"
-                    f"• <b>Last Run:</b> <code>{html.escape(st['last_run_summary'] or 'Never')}</code>",
-                    message_thread_id=thread_id, parse_mode="HTML"
-                )
+            elif cmd in ("/udemy", "/udemy_status"):
+                await self._render_udemy_panel(session, chat_id, thread_id=thread_id)
             elif cmd == "/udemy_run":
                 await self._send_message(
                     session, chat_id,

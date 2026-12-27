@@ -2,6 +2,14 @@
 
 This log permanently documents root causes, architectural patterns, historical bugs, and applied fixes across all systems.
 
+## 📅 Log Entry: Monday, 28 December 2026 | 12:38 AM IST
+
+### 139. Added Smart 429 Auto-Wait/Retry + 1-Tap `/udemy` Interactive Control Panel
+* **Forensic Root Cause**: Live run hit Udemy `429 {"detail":"Request was throttled. Expected available in 68 seconds."}` on rapid requests, marking 23 items as `failed` instead of waiting and retrying.
+* **Applied Fixes**:
+  - `devi/operator/udemy_enroller.py`: Added `_extract_retry_after_sec()` for `429` on both `course-landing-components` and `checkout-submit`, auto-sleep + 1 retry in `run_udemy_auto_enroll_sync()`, `clear_failed_udemy_history()`, and source/recent breakdown in `get_udemy_stats()`.
+  - `devi/operator/telegram_bot.py`: Added `/udemy` interactive inline control panel (`udemy:run`, `udemy:refresh`, `udemy:recent`, `udemy:retry_failed`, `udemy:toggle_timer`, `udemy:cookie_help`).
+
 ## 📅 Log Entry: Monday, 28 December 2026 | 12:28 AM IST
 
 ### 138. Fixed Live Udemy Checkout Endpoint (`/payment/checkout-submit/`)

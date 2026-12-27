@@ -256,26 +256,45 @@ def _record_course_result(
         conn.commit()
 
 
+def clear_failed_udemy_history(db_path=DEFAULT_DB_PATH) -> int:
+    ensure_udemy_tables(db_path)
+    with sqlite_session(db_path, timeout=20.0, immediate=True) as conn:
+        cur = conn.execute("DELETE FROM udemy_enrolled_history WHERE status='failed'")
+        conn.commit()
+        return int(cur.rowcount or 0)
+
+
 def get_udemy_stats(db_path=DEFAULT_DB_PATH) -> dict[str, Any]:
     ensure_udemy_tables(db_path)
     creds = load_udemy_credentials(db_path)
     with sqlite_session(db_path, timeout=20.0) as conn:
-        total_enrolled = conn.execute(
-            "SELECT COUNT(*) FROM udemy_enrolled_history WHERE status='enrolled'"
-        ).fetchone()[0]
-        total_owned = conn.execute(
-            "SELECT COUNT(*) FROM udemy_enrolled_history WHERE status='already_owned'"
-        ).fetchone()[0]
+        counts = dict(
+            conn.execute("SELECT status, COUNT(*) FROM udemy_enrolled_history GROUP BY status").fetchall()
+        )
+        by_src = conn.execute(
+            "SELECT source, status, COUNT(*) FROM udemy_enrolled_history GROUP BY source, status"
+        ).fetchall()
+        recent = conn.execute(
+            "SELECT title, source, enrolled_at FROM udemy_enrolled_history WHERE status='enrolled' "
+            "ORDER BY enrolled_at DESC LIMIT 10"
+        ).fetchall()
         total_tracked = conn.execute("SELECT COUNT(*) FROM udemy_enrolled_history").fetchone()[0]
+    src_map: dict[str, dict[str, int]] = {}
+    for src, st, cnt in by_src:
+        src_map.setdefault(src or "Other", {})[st] = int(cnt)
     return {
         "has_token": bool(creds.get("access_token")),
         "status": creds.get("status", "missing"),
         "account_name": creds.get("account_name", ""),
         "last_run_summary": creds.get("last_run_summary", ""),
         "updated_at": creds.get("updated_at", ""),
-        "total_enrolled": int(total_enrolled or 0),
-        "total_owned": int(total_owned or 0),
+        "total_enrolled": int(counts.get("enrolled", 0)),
+        "total_owned": int(counts.get("already_owned", 0)),
+        "total_expired": int(counts.get("expired_or_paid", 0)),
+        "total_failed": int(counts.get("failed", 0)),
         "total_tracked": int(total_tracked or 0),
+        "by_source": src_map,
+        "recent_enrolled": [{"title": r[0], "source": r[1], "at": str(r[2])} for r in recent],
     }
 
 
@@ -457,6 +476,13 @@ def _resolve_course_id_from_slug(sess, creds: dict[str, str], slug: str) -> Opti
     return None
 
 
+def _extract_retry_after_sec(resp_text: str, default: int = 65) -> int:
+    m = re.search(r"Expected available in (\d+) second", resp_text or "", flags=re.IGNORECASE)
+    if m:
+        return max(5, min(int(m.group(1)) + 2, 120))
+    return default
+
+
 def check_and_enroll_course(
     sess,
     creds: dict[str, str],
@@ -479,6 +505,8 @@ def check_and_enroll_course(
     r = sess.get(clc_url, headers=_udemy_headers(creds, referer=referer), cookies=_udemy_cookies(creds), timeout=15)
     if r.status_code in (401, 403):
         return "auth_expired", f"HTTP {r.status_code}"
+    if r.status_code == 429:
+        return "rate_limited", str(_extract_retry_after_sec(r.text))
     if r.status_code != 200:
         return "failed", f"CLC HTTP {r.status_code}"
 
@@ -530,7 +558,7 @@ def check_and_enroll_course(
     if chk.status_code in (401, 403):
         return "auth_expired", f"Checkout HTTP {chk.status_code}"
     if chk.status_code == 429:
-        return "rate_limited", "HTTP 429 Rate Limited"
+        return "rate_limited", str(_extract_retry_after_sec(chk.text))
     return "failed", f"Checkout HTTP {chk.status_code}"
 
 
@@ -604,11 +632,15 @@ def run_udemy_auto_enroll_sync(
         if max_enrollments > 0 and len(enrolled_titles) >= max_enrollments:
             break
         status, detail = check_and_enroll_course(sess, creds, cand)
+        if status == "rate_limited":
+            wait_s = int(detail) if str(detail).isdigit() else 65
+            logger.info(f"⏳ Udemy 429 throttle hit — sleeping {wait_s}s and retrying {cand.slug}...")
+            time.sleep(wait_s)
+            status, detail = check_and_enroll_course(sess, creds, cand)
         if status == "auth_expired":
             auth_broken = True
             break
         if status == "rate_limited":
-            time.sleep(20.0)
             continue
         if cand.course_id:
             _record_course_result(
