@@ -5319,7 +5319,7 @@ class TerminalPlatform:
         with suppress(Exception):
             from devi.operator.deleted_radar import attach_deleted_radar
             _bot_tok = os.getenv("DEVI_TELEGRAM_BOT_TOKEN", "").strip()
-            _hq_id = int(os.getenv("ADMIN_HUB_CHAT_ID", "-1003942399840") or -1003942399840)
+            _hq_id = int(os.getenv("DELETED_RADAR_HUB_CHAT_ID") or os.getenv("ADMIN_HUB_CHAT_ID") or -1005849646055)
             attach_deleted_radar(client, _bot_tok, hq_chat_id=_hq_id)
         
         @client.on(events.NewMessage(chats="me"))

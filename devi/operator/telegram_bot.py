@@ -3884,15 +3884,13 @@ class DeviTelegramBot:
         reason: str,
         content: str,
     ):
-        """Log bot-triggered security deletions (phone/link/APK/scam/flood) into per-chat HQ Deleted topic & Admin DMs."""
+        """Log bot-triggered security deletions (phone/link/APK/scam/flood) into Deleted HQ & Admin DMs."""
         try:
             from devi.operator.deleted_radar import format_deleted_topic_meta, resolve_hq_topic
-            hq_id = int(os.getenv("ADMIN_HUB_CHAT_ID", "-1003942399840") or -1003942399840)
+            hq_id = int(os.getenv("DELETED_RADAR_HUB_CHAT_ID") or -1005849646055)
             s_id = sender.get("id", 0)
             uname = sender.get("username")
             s_name = f"@{uname}" if uname else (sender.get("first_name") or str(s_id or "Member"))
-            t_key, t_title = format_deleted_topic_meta(int(chat_id), chat_title or str(chat_id))
-            topic_id = await resolve_hq_topic(session, self.token, hq_id, t_key, t_title)
             safe_body = html.escape((content or "[No Text]")[:1200])
             card = (
                 f"🤖 <b>Deleted by KindDoc Bot Security</b>\n"
@@ -3902,8 +3900,14 @@ class DeviTelegramBot:
                 f"👤 <b>Sender:</b> <code>{html.escape(str(s_name))}</code> (<code>{s_id}</code>) | 🆔 <code>{msg_id}</code>\n"
                 f"💬 <b>Deleted Content:</b>\n<pre>{safe_body}</pre>"
             )
-            if topic_id:
-                await self._send_message(session, hq_id, card, message_thread_id=int(topic_id), parse_mode="HTML")
+            # Send to dedicated Deleted HQ topic first (isolated try so FloodWait/error never blocks Admin DMs)
+            try:
+                t_key, t_title = format_deleted_topic_meta(int(chat_id), chat_title or str(chat_id))
+                topic_id = await resolve_hq_topic(session, self.token, hq_id, t_key, t_title)
+                if topic_id:
+                    await self._send_message(session, hq_id, card, message_thread_id=int(topic_id), parse_mode="HTML")
+            except Exception as hq_exc:
+                logger.debug(f"Deleted HQ send note: {hq_exc}")
             for adm in self.master_admin_ids:
                 await self._send_message(session, adm, card, parse_mode="HTML")
         except Exception as exc:

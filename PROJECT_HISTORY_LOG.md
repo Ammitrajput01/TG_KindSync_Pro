@@ -2,6 +2,14 @@
 
 This log permanently documents root causes, architectural patterns, historical bugs, and applied fixes across all systems.
 
+## 📅 Log Entry: Sunday, 27 December 2026 | 10:25 PM IST
+
+### 134. Dual-HQ Split: Routed Deleted Radar & Security Deletes to `-1005849646055`
+* **Forensic Root Cause**: Sending all Deleted Radar + Security Delete alerts into the main `Kind Doctor HQ` (`-1003942399840`) triggered `Telegram FloodWait 429: waiting 1949s`, dropping/delaying phone-number leak alerts.
+* **Applied Fix**:
+  - `devi/operator/telegram_bot.py` & `tg_kindsync_pro.py`: Routed `attach_deleted_radar()` and `_log_bot_security_delete_to_hq()` to dedicated `DELETED_RADAR_HUB_CHAT_ID` (`-1005849646055`, *Kind Doctor Bot texts & Notification 🩺*), keeping `-1003942399840` clean for DMs/Admin controls.
+  - `_log_bot_security_delete_to_hq()` now dispatches to Master Admin DMs (`1553619403`, `759038032`) first so privacy alerts are never delayed by group rate limits.
+
 ## 📅 Log Entry: Saturday, 26 December 2026 | 05:25 PM IST
 
 ### 133. Fixed Orphan `📚` / `💬` Signature Emojis & Bot Status Re-Cloning
