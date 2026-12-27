@@ -626,15 +626,21 @@ def check_and_enroll_course(
 
 
 def _get_bot_token() -> str:
-    token = os.getenv("TELEGRAM_BOT_TOKEN") or os.getenv("BOT_TOKEN") or os.getenv("KIND_DOC_BOT_TOKEN") or ""
-    if not token:
-        try:
-            from dotenv import dotenv_values
-            vals = dotenv_values(".env")
-            token = vals.get("TELEGRAM_BOT_TOKEN") or vals.get("BOT_TOKEN") or vals.get("KIND_DOC_BOT_TOKEN") or ""
-        except Exception:
-            pass
-    return token.strip()
+    keys = ("DEVI_TELEGRAM_BOT_TOKEN", "TELEGRAM_BOT_TOKEN", "BOT_TOKEN", "KIND_DOC_BOT_TOKEN")
+    for k in keys:
+        v = os.getenv(k, "").strip()
+        if v:
+            return v
+    try:
+        from dotenv import dotenv_values
+        vals = dotenv_values(".env")
+        for k in keys:
+            v = (vals.get(k) or "").strip()
+            if v:
+                return v
+    except Exception:
+        pass
+    return ""
 
 
 def _resolve_udemy_hq_topic(token: str, hq_chat_id: int) -> Optional[int]:

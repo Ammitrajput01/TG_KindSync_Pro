@@ -2,6 +2,12 @@
 
 This log permanently documents root causes, architectural patterns, historical bugs, and applied fixes across all systems.
 
+## 📅 Log Entry: Monday, 28 December 2026 | 01:05 AM IST
+
+### 144. Added `DEVI_TELEGRAM_BOT_TOKEN` Lookup to `udemy_enroller._get_bot_token()`
+* **Forensic Root Cause**: `.env` on Oracle VPS stores the bot token under `DEVI_TELEGRAM_BOT_TOKEN`, which `_get_bot_token()` did not check, preventing standalone `tg-udemy-enroller.service` runs from posting to `Kind Doctor HQ`.
+* **Applied Fix**: Added `DEVI_TELEGRAM_BOT_TOKEN` as the primary lookup key in `_get_bot_token()` in `devi/operator/udemy_enroller.py`.
+
 ## 📅 Log Entry: Monday, 28 December 2026 | 12:58 AM IST
 
 ### 143. Added Dedicated `🎓 Udemy Auto-Enroller` Topic in `Kind Doctor HQ` (`-1003942399840`)
