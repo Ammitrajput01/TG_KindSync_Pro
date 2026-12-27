@@ -359,17 +359,24 @@ def _extract_udemy_candidates_from_html(html_text: str, source: str) -> list[Cou
     return found
 
 
-def scrape_real_discount(sess, pages: int = 4) -> list[CouponCandidate]:
+def scrape_real_discount(sess, pages: int = 20) -> list[CouponCandidate]:
     out: list[CouponCandidate] = []
+    empty_streak = 0
     for p in range(1, pages + 1):
         try:
             r = sess.get(
-                f"https://cdn.real.discount/api/courses?page={p}&limit=50&sortBy=sale_start",
+                f"https://cdn.real.discount/api/courses?page={p}&limit=100&sortBy=sale_start",
                 timeout=15,
             )
             if r.status_code != 200:
+                empty_streak += 1
+                if empty_streak >= 3:
+                    break
                 continue
             items = r.json().get("items") or []
+            if not items:
+                break
+            page_added = 0
             for it in items:
                 if float(it.get("sale_price") or 0) > 0:
                     continue
@@ -392,66 +399,104 @@ def scrape_real_discount(sess, pages: int = 4) -> list[CouponCandidate]:
                         rating=float(it.get("rating") or 0.0),
                     )
                 )
+                page_added += 1
+            empty_streak = 0 if page_added > 0 else empty_streak + 1
+            if empty_streak >= 3:
+                break
         except Exception as exc:
             logger.debug(f"RealDiscount page {p} note: {exc}")
     return out
 
 
-def scrape_html_coupon_pages(sess) -> list[CouponCandidate]:
-    """Scrapes DiscUdemy, Coursevania, TutorialBar, UdemyFreebies, CouponScorpion, IDownloadCoupon (with 2-hop /go/ resolver)."""
+_SKIP_PATH_RE = re.compile(
+    r"/(?:all|page|category|tag|wp-|author|contact|about|privacy|terms|login|register|feed|comments|cart|checkout|cdn-cgi)(?:/|$)"
+    r"|\.(?:css|js|png|jpe?g|gif|svg|webp|ico|pdf|zip)$",
+    re.I,
+)
+
+
+def _scrape_single_html_source(src_name: str, index_urls: list[str], max_inner: int = 75) -> list[CouponCandidate]:
+    """Scrapes paginated index pages + up to max_inner course pages + 2-hop /go/ links for one coupon site."""
     candidates: list[CouponCandidate] = []
-    sources = [
-        ("DiscUdemy", "https://www.discudemy.com/all"),
-        ("Coursevania", "https://coursevania.com/courses/"),
-        ("TutorialBar", "https://www.tutorialbar.com/all-courses/"),
-        ("UdemyFreebies", "https://www.udemyfreebies.com/"),
-        ("CouponScorpion", "https://couponscorpion.com/"),
-        ("IDownloadCoupon", "https://idownloadcoupon.com/"),
-    ]
-    skip_seg = re.compile(r"/(?:all|page|category|tag|wp-|author|contact|about|privacy|terms|login|register|feed|comments)(?:/|$)", re.I)
-    for src_name, index_url in sources:
+    seen_inner: list[str] = []
+    seen_inner_set: set[str] = set()
+    try:
+        sess = _make_http_session()
+    except Exception:
+        return candidates
+
+    for index_url in index_urls:
         try:
-            r = sess.get(index_url, timeout=14)
+            r = sess.get(index_url, timeout=12)
             if r.status_code != 200:
                 continue
             candidates.extend(_extract_udemy_candidates_from_html(r.text, src_name))
             domain = urllib.parse.urlparse(index_url).netloc
             raw_hrefs = re.findall(r'href=["\']([^"\'#]+)["\']', r.text, flags=re.IGNORECASE)
-            seen_inner: list[str] = []
             for h in raw_hrefs:
                 full = urllib.parse.urljoin(index_url, h.strip())
                 pu = urllib.parse.urlparse(full)
                 if pu.netloc != domain or full.rstrip("/") == index_url.rstrip("/"):
                     continue
-                if skip_seg.search(pu.path) or len(pu.path.strip("/")) < 3:
+                if _SKIP_PATH_RE.search(pu.path) or len(pu.path.strip("/")) < 3:
                     continue
-                if full not in seen_inner:
+                if full not in seen_inner_set:
+                    seen_inner_set.add(full)
                     seen_inner.append(full)
-                if len(seen_inner) >= 15:
+                if len(seen_inner) >= max_inner:
                     break
+            if len(seen_inner) >= max_inner:
+                break
+        except Exception as exc:
+            logger.debug(f"{src_name} index {index_url} note: {exc}")
 
-            for lk in seen_inner:
+    for lk in seen_inner[:max_inner]:
+        try:
+            ir = sess.get(lk, timeout=8, allow_redirects=True)
+            if ir.status_code != 200:
+                continue
+            candidates.extend(_extract_udemy_candidates_from_html(ir.url, src_name))
+            candidates.extend(_extract_udemy_candidates_from_html(ir.text, src_name))
+            go_hrefs = re.findall(
+                r'href=["\']([^"\']*(?:/go/|/out/|couponami\.com/go)[^"\']*)["\']',
+                ir.text,
+                flags=re.I,
+            )
+            for gh in go_hrefs[:3]:
+                g_url = urllib.parse.urljoin(lk, gh.strip())
                 try:
-                    ir = sess.get(lk, timeout=10, allow_redirects=True)
-                    if ir.status_code != 200:
-                        continue
-                    candidates.extend(_extract_udemy_candidates_from_html(ir.url, src_name))
-                    candidates.extend(_extract_udemy_candidates_from_html(ir.text, src_name))
-                    # 2-hop /go/ or /out/ wrapper links
-                    go_hrefs = re.findall(r'href=["\']([^"\']*(?:/go/|/out/|couponami\.com/go)[^"\']*)["\']', ir.text, flags=re.I)
-                    for gh in go_hrefs[:3]:
-                        g_url = urllib.parse.urljoin(lk, gh.strip())
-                        try:
-                            gr = sess.get(g_url, timeout=10, allow_redirects=True)
-                            candidates.extend(_extract_udemy_candidates_from_html(gr.url, src_name))
-                            if gr.status_code == 200:
-                                candidates.extend(_extract_udemy_candidates_from_html(gr.text, src_name))
-                        except Exception:
-                            pass
+                    gr = sess.get(g_url, timeout=8, allow_redirects=True)
+                    candidates.extend(_extract_udemy_candidates_from_html(gr.url, src_name))
+                    if gr.status_code == 200:
+                        candidates.extend(_extract_udemy_candidates_from_html(gr.text, src_name))
                 except Exception:
                     pass
-        except Exception as exc:
-            logger.debug(f"{src_name} scrape note: {exc}")
+        except Exception:
+            pass
+    return candidates
+
+
+def scrape_html_coupon_pages(sess) -> list[CouponCandidate]:
+    """Parallel-scrapes DiscUdemy, Coursevania, TutorialBar, UdemyFreebies, CouponScorpion, IDownloadCoupon, and E-next."""
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+
+    source_pages: list[tuple[str, list[str]]] = [
+        ("DiscUdemy", [f"https://www.discudemy.com/all/{p}" for p in range(1, 6)]),
+        ("UdemyFreebies", [f"https://www.udemyfreebies.com/free-udemy-courses/{p}" for p in range(1, 5)]),
+        ("TutorialBar", ["https://www.tutorialbar.com/all-courses/"] + [f"https://www.tutorialbar.com/all-courses/page/{p}/" for p in range(2, 5)]),
+        ("IDownloadCoupon", ["https://idownloadcoupon.com/"] + [f"https://idownloadcoupon.com/page/{p}/" for p in range(2, 5)]),
+        ("CouponScorpion", ["https://couponscorpion.com/", "https://couponscorpion.com/page/2/", "https://couponscorpion.com/page/3/"]),
+        ("Coursevania", ["https://coursevania.com/courses/"]),
+        ("E-next", ["https://jobs.e-next.in/course/udemy", "https://jobs.e-next.in/course/udemy/2", "https://jobs.e-next.in/course/udemy/3"]),
+    ]
+    candidates: list[CouponCandidate] = []
+    with ThreadPoolExecutor(max_workers=len(source_pages)) as pool:
+        futs = [pool.submit(_scrape_single_html_source, name, urls) for name, urls in source_pages]
+        for fut in as_completed(futs):
+            try:
+                candidates.extend(fut.result())
+            except Exception as exc:
+                logger.debug(f"HTML source worker note: {exc}")
     return candidates
 
 
@@ -755,7 +800,7 @@ def run_udemy_auto_enroll_sync(
     run_started_t = time.monotonic()
     known_ids = _get_known_course_ids(db_path)
 
-    all_cands = scrape_real_discount(sess, pages=4) + scrape_html_coupon_pages(sess)
+    all_cands = scrape_real_discount(sess, pages=20) + scrape_html_coupon_pages(sess)
     dedup_cands: list[CouponCandidate] = []
     seen_keys: set[tuple[str, str]] = set()
     for c in all_cands:

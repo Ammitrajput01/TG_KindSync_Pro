@@ -2,6 +2,12 @@
 
 This log permanently documents root causes, architectural patterns, historical bugs, and applied fixes across all systems.
 
+## 📅 Log Entry: Monday, 28 December 2026 | 01:18 AM IST
+
+### 146. Scaled Udemy Coupon Scraper to 20-Page RealDiscount + Parallel Multi-Page HTML Sources
+* **Forensic Root Cause**: `scrape_real_discount(pages=4, limit=50)` and single-page `15`-link HTML cap yielded only ~160 candidates per run, missing hundreds of active free coupons across pages 5–20 and paginated HTML aggregators.
+* **Applied Fix**: Upgraded `scrape_real_discount` to `limit=100` across up to 20 pages, added `E-next` (`jobs.e-next.in/course/udemy`), and refactored `scrape_html_coupon_pages` to parallel `ThreadPoolExecutor` scraping across paginated `DiscUdemy`, `UdemyFreebies`, `TutorialBar`, `IDownloadCoupon`, `CouponScorpion`, `Coursevania`, and `E-next` (`max_inner=75` per site).
+
 ## 📅 Log Entry: Monday, 28 December 2026 | 01:12 AM IST
 
 ### 145. Fixed Udemy Checkout Payload Schema (`shopping_info` + `buyable` + `payment_info.method_id`)
