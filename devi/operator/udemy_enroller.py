@@ -493,29 +493,38 @@ def check_and_enroll_course(
         return "expired_or_paid", f"Price is {amount} (coupon expired/limited)"
 
     payload = {
-        "checkout_environment": "b2c",
-        "is_cart": True,
+        "checkout_environment": "Marketplace",
+        "checkout_event": "Submit",
         "shopping_cart": {
             "items": [
                 {
-                    "buyable_id": cid,
-                    "buyable_type": "course",
-                    "discount_info": {"code": cand.coupon_code},
+                    "buyableType": "course",
+                    "buyableId": cid,
+                    "discountInfo": {"code": cand.coupon_code},
+                    "buyableContext": {"contentLocaleId": None},
                 }
             ]
         },
         "payment_info": {
-            "payment_processor": "free-course",
-            "purchase_price": 0.0,
+            "payment_vendor": "Free",
+            "payment_method": "free-method",
         },
     }
     chk = sess.post(
-        f"{UDEMY_API_BASE}/checkout/users/me/checkout-submit/",
+        "https://www.udemy.com/payment/checkout-submit/",
         json=payload,
         headers=_udemy_headers(creds, referer=referer),
         cookies=_udemy_cookies(creds),
         timeout=20,
     )
+    if chk.status_code == 400 and not cand.coupon_code:
+        chk = sess.post(
+            f"{UDEMY_API_BASE}/users/me/subscribed-courses/",
+            json={"course_id": cid},
+            headers=_udemy_headers(creds, referer=referer),
+            cookies=_udemy_cookies(creds),
+            timeout=20,
+        )
     if chk.status_code in (200, 201):
         return "enrolled", "Enrolled 100% free"
     if chk.status_code in (401, 403):

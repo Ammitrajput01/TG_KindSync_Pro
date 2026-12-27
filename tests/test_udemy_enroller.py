@@ -78,7 +78,8 @@ def test_check_and_enroll_course_verifies_zero_price(monkeypatch):
     st, _ = check_and_enroll_course(sess, {"access_token": "t", "client_id": "c"}, cand)
     assert st == "enrolled"
     assert len(sess.posts) == 1
-    assert sess.posts[0][1]["payment_info"]["purchase_price"] == 0.0
+    assert sess.posts[0][0] == "https://www.udemy.com/payment/checkout-submit/"
+    assert sess.posts[0][1]["payment_info"]["payment_vendor"] == "Free"
 
 
 def test_run_udemy_auto_enroll_skips_paid_and_records(tmp_path, monkeypatch):
@@ -119,3 +120,4 @@ def test_run_udemy_auto_enroll_skips_paid_and_records(tmp_path, monkeypatch):
     assert res["enrolled"] == 0
     assert res["expired"] == 1
     assert get_udemy_stats(db_path=dbp)["total_tracked"] == 1
+

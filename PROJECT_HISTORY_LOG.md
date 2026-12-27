@@ -2,6 +2,12 @@
 
 This log permanently documents root causes, architectural patterns, historical bugs, and applied fixes across all systems.
 
+## 📅 Log Entry: Monday, 28 December 2026 | 12:28 AM IST
+
+### 138. Fixed Live Udemy Checkout Endpoint (`/payment/checkout-submit/`)
+* **Forensic Root Cause**: `/api-2.0/checkout/users/me/checkout-submit/` returned `HTTP 404` for all 41 free-coupon candidates on live VPS testing. Live probe confirmed Udemy's active endpoint is `https://www.udemy.com/payment/checkout-submit/` with `checkout_environment="Marketplace"`, `checkout_event="Submit"`, and `payment_info={"payment_vendor": "Free", "payment_method": "free-method"}`.
+* **Applied Fix**: Updated `check_and_enroll_course()` in `devi/operator/udemy_enroller.py` and `tests/test_udemy_enroller.py`.
+
 ## 📅 Log Entry: Sunday, 27 December 2026 | 11:48 PM IST
 
 ### 137. Built Next-Gen 24h Udemy Auto-Enroller + Telegram Control (`devi/operator/udemy_enroller.py`)
