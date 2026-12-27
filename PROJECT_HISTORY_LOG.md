@@ -2,6 +2,14 @@
 
 This log permanently documents root causes, architectural patterns, historical bugs, and applied fixes across all systems.
 
+## 📅 Log Entry: Sunday, 27 December 2026 | 11:48 PM IST
+
+### 137. Built Next-Gen 24h Udemy Auto-Enroller + Telegram Control (`devi/operator/udemy_enroller.py`)
+* **Applied Features**:
+  - `devi/operator/udemy_enroller.py`: Multi-source `curl_cffi` Chrome-impersonated coupon scraper (Real.Discount JSON API + DiscUdemy + Coursevania + TutorialBar + UdemyFreebies + CouponScorpion + IDownloadCoupon), encrypted Fernet credential storage, SQLite deduplication (`udemy_enrolled_history`), `course-landing-components` `0.0` free-price guard before `checkout-submit`, polite jitter + `429` backoff, and Telegram DM reports + session-expiry alerts.
+  - `devi/operator/telegram_bot.py`: Added Master-Admin `/udemy_cookie`, `/udemy_run`, and `/udemy_status` commands.
+  - `tests/test_udemy_enroller.py`: Added 5 unit tests covering cookie parsing, encrypted roundtrip, HTML dedup, zero-price checkout guard, and paid-course skip logic.
+
 ## 📅 Log Entry: Sunday, 27 December 2026 | 11:32 PM IST
 
 ### 136. Phase 2 Reliability & Async I/O Upgrades (`tg_kindsync_pro.py`, `session_vault.py`, `media_downloader.py`)

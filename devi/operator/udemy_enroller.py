@@ -1,0 +1,677 @@
+"""
+Next-Gen Headless Udemy 100%-Off Auto-Enroller (curl_cffi + SQLite + Telegram Alerts).
+
+Scrapes 7 verified coupon aggregators using Chrome TLS impersonation (curl_cffi),
+verifies 100% free status via Udemy's course-landing-components API before checkout,
+deduplicates via SQLite WAL, and reports results / cookie expiry to Telegram Admins.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import html
+import json
+import logging
+import os
+import random
+import re
+import time
+import urllib.parse
+import urllib.request
+from dataclasses import dataclass
+from typing import Any, Optional
+
+from devi.memory.sqlite_factory import DEFAULT_DB_PATH, sqlite_session
+
+logger = logging.getLogger("DEVI.UdemyEnroller")
+
+ADMIN_IDS = (1553619403, 759038032)
+UDEMY_API_BASE = "https://www.udemy.com/api-2.0"
+COUPON_URL_RE = re.compile(
+    r"https?://(?:www\.)?udemy\.com/course/([a-zA-Z0-9_-]+)/?\?[^\"'\s<>]*couponCode=([a-zA-Z0-9_-]+)",
+    re.IGNORECASE,
+)
+GENERIC_UDEMY_LINK_RE = re.compile(
+    r"https?://(?:www\.)?udemy\.com/course/[^\s\"'<>]+",
+    re.IGNORECASE,
+)
+
+
+@dataclass
+class CouponCandidate:
+    course_id: Optional[int]
+    slug: str
+    coupon_code: str
+    title: str
+    source: str
+    url: str
+    category: str = ""
+    language: str = ""
+    rating: float = 0.0
+
+
+def _get_fernet():
+    """Reuse session_vault's Fernet cipher for encrypted token storage."""
+    from devi.operator.session_vault import _get_cipher
+    return _get_cipher()
+
+
+def _encrypt_val(val: str) -> str:
+    if not val:
+        return ""
+    try:
+        return _get_fernet().encrypt(val.encode("utf-8")).decode("utf-8")
+    except Exception:
+        return val
+
+
+def _decrypt_val(val: str) -> str:
+    if not val:
+        return ""
+    try:
+        return _get_fernet().decrypt(val.encode("utf-8")).decode("utf-8")
+    except Exception:
+        return val
+
+
+def ensure_udemy_tables(db_path=DEFAULT_DB_PATH) -> None:
+    with sqlite_session(db_path, timeout=30.0) as conn:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS udemy_auth_config (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                access_token_enc TEXT,
+                client_id_enc TEXT,
+                csrf_token_enc TEXT,
+                account_name TEXT DEFAULT '',
+                status TEXT DEFAULT 'missing',
+                last_run_summary TEXT DEFAULT '',
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS udemy_enrolled_history (
+                course_id INTEGER PRIMARY KEY,
+                slug TEXT DEFAULT '',
+                title TEXT DEFAULT '',
+                coupon_code TEXT DEFAULT '',
+                source TEXT DEFAULT '',
+                status TEXT DEFAULT 'enrolled',
+                enrolled_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
+        conn.commit()
+
+
+def parse_udemy_cookie_input(raw_input: str) -> tuple[str, str, str]:
+    """
+    Parses access_token, client_id, and optional csrftoken from either:
+    - Full Cookie header ('access_token=...; client_id=...; csrftoken=...')
+    - Space/newline separated '<access_token> <client_id>'
+    - JSON dict string
+    """
+    raw = (raw_input or "").strip()
+    if not raw:
+        return "", "", ""
+    if raw.startswith("{"):
+        try:
+            d = json.loads(raw)
+            return (
+                str(d.get("access_token") or "").strip(),
+                str(d.get("client_id") or "").strip(),
+                str(d.get("csrftoken") or d.get("csrf_token") or "").strip(),
+            )
+        except Exception:
+            pass
+    if "access_token=" in raw:
+        at = re.search(r"access_token=([^;\s]+)", raw)
+        cid = re.search(r"client_id=([^;\s]+)", raw)
+        csrf = re.search(r"csrftoken=([^;\s]+)", raw)
+        return (
+            at.group(1) if at else "",
+            cid.group(1) if cid else "",
+            csrf.group(1) if csrf else "",
+        )
+    parts = [p.strip() for p in re.split(r"[\s,;]+", raw) if p.strip()]
+    if len(parts) >= 2:
+        return parts[0], parts[1], (parts[2] if len(parts) >= 3 else "")
+    return parts[0] if parts else "", "", ""
+
+
+def save_udemy_credentials(
+    access_token: str,
+    client_id: str = "",
+    csrf_token: str = "",
+    account_name: str = "",
+    status: str = "active",
+    db_path=DEFAULT_DB_PATH,
+) -> bool:
+    ensure_udemy_tables(db_path)
+    with sqlite_session(db_path, timeout=30.0, immediate=True) as conn:
+        conn.execute(
+            """
+            INSERT INTO udemy_auth_config
+                (id, access_token_enc, client_id_enc, csrf_token_enc, account_name, status, updated_at)
+            VALUES (1, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(id) DO UPDATE SET
+                access_token_enc = excluded.access_token_enc,
+                client_id_enc = excluded.client_id_enc,
+                csrf_token_enc = excluded.csrf_token_enc,
+                account_name = CASE WHEN excluded.account_name != '' THEN excluded.account_name ELSE udemy_auth_config.account_name END,
+                status = excluded.status,
+                updated_at = CURRENT_TIMESTAMP
+            """,
+            (
+                _encrypt_val(access_token.strip()),
+                _encrypt_val(client_id.strip()),
+                _encrypt_val(csrf_token.strip()),
+                account_name.strip(),
+                status,
+            ),
+        )
+        conn.commit()
+    return True
+
+
+def load_udemy_credentials(db_path=DEFAULT_DB_PATH) -> dict[str, str]:
+    ensure_udemy_tables(db_path)
+    with sqlite_session(db_path, timeout=20.0) as conn:
+        row = conn.execute(
+            "SELECT access_token_enc, client_id_enc, csrf_token_enc, account_name, status, last_run_summary, updated_at "
+            "FROM udemy_auth_config WHERE id = 1"
+        ).fetchone()
+    if row:
+        return {
+            "access_token": _decrypt_val(row[0] or ""),
+            "client_id": _decrypt_val(row[1] or ""),
+            "csrf_token": _decrypt_val(row[2] or ""),
+            "account_name": row[3] or "",
+            "status": row[4] or "missing",
+            "last_run_summary": row[5] or "",
+            "updated_at": str(row[6] or ""),
+        }
+    env_at = os.getenv("UDEMY_ACCESS_TOKEN", "").strip()
+    env_cid = os.getenv("UDEMY_CLIENT_ID", "").strip()
+    return {
+        "access_token": env_at,
+        "client_id": env_cid,
+        "csrf_token": os.getenv("UDEMY_CSRF_TOKEN", "").strip(),
+        "account_name": "",
+        "status": "active" if env_at else "missing",
+        "last_run_summary": "",
+        "updated_at": "",
+    }
+
+
+def _update_udemy_status(status: str, summary: str = "", account_name: str = "", db_path=DEFAULT_DB_PATH) -> None:
+    ensure_udemy_tables(db_path)
+    with sqlite_session(db_path, timeout=20.0, immediate=True) as conn:
+        if account_name and summary:
+            conn.execute(
+                "UPDATE udemy_auth_config SET status=?, account_name=?, last_run_summary=?, updated_at=CURRENT_TIMESTAMP WHERE id=1",
+                (status, account_name, summary),
+            )
+        elif summary:
+            conn.execute(
+                "UPDATE udemy_auth_config SET status=?, last_run_summary=?, updated_at=CURRENT_TIMESTAMP WHERE id=1",
+                (status, summary),
+            )
+        else:
+            conn.execute(
+                "UPDATE udemy_auth_config SET status=?, updated_at=CURRENT_TIMESTAMP WHERE id=1",
+                (status,),
+            )
+        conn.commit()
+
+
+def _get_known_course_ids(db_path=DEFAULT_DB_PATH) -> set[int]:
+    ensure_udemy_tables(db_path)
+    with sqlite_session(db_path, timeout=20.0) as conn:
+        rows = conn.execute("SELECT course_id FROM udemy_enrolled_history").fetchall()
+    return {int(r[0]) for r in rows if r and r[0]}
+
+
+def _record_course_result(
+    course_id: int,
+    slug: str,
+    title: str,
+    coupon_code: str,
+    source: str,
+    status: str,
+    db_path=DEFAULT_DB_PATH,
+) -> None:
+    ensure_udemy_tables(db_path)
+    with sqlite_session(db_path, timeout=20.0, immediate=True) as conn:
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO udemy_enrolled_history
+                (course_id, slug, title, coupon_code, source, status, enrolled_at)
+            VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+            """,
+            (int(course_id), slug[:120], title[:200], coupon_code[:80], source[:60], status),
+        )
+        conn.commit()
+
+
+def get_udemy_stats(db_path=DEFAULT_DB_PATH) -> dict[str, Any]:
+    ensure_udemy_tables(db_path)
+    creds = load_udemy_credentials(db_path)
+    with sqlite_session(db_path, timeout=20.0) as conn:
+        total_enrolled = conn.execute(
+            "SELECT COUNT(*) FROM udemy_enrolled_history WHERE status='enrolled'"
+        ).fetchone()[0]
+        total_owned = conn.execute(
+            "SELECT COUNT(*) FROM udemy_enrolled_history WHERE status='already_owned'"
+        ).fetchone()[0]
+        total_tracked = conn.execute("SELECT COUNT(*) FROM udemy_enrolled_history").fetchone()[0]
+    return {
+        "has_token": bool(creds.get("access_token")),
+        "status": creds.get("status", "missing"),
+        "account_name": creds.get("account_name", ""),
+        "last_run_summary": creds.get("last_run_summary", ""),
+        "updated_at": creds.get("updated_at", ""),
+        "total_enrolled": int(total_enrolled or 0),
+        "total_owned": int(total_owned or 0),
+        "total_tracked": int(total_tracked or 0),
+    }
+
+
+def _make_http_session():
+    from curl_cffi import requests as cffi_requests
+    return cffi_requests.Session(impersonate="chrome")
+
+
+def _extract_udemy_candidates_from_html(html_text: str, source: str) -> list[CouponCandidate]:
+    found: list[CouponCandidate] = []
+    seen: set[tuple[str, str]] = set()
+    for m in COUPON_URL_RE.finditer(html_text or ""):
+        slug = m.group(1)
+        code = m.group(2)
+        key = (slug.lower(), code)
+        if key in seen:
+            continue
+        seen.add(key)
+        cid = int(slug) if slug.isdigit() else None
+        found.append(
+            CouponCandidate(
+                course_id=cid,
+                slug=slug,
+                coupon_code=code,
+                title=slug.replace("-", " ").title(),
+                source=source,
+                url=f"https://www.udemy.com/course/{slug}/?couponCode={code}",
+            )
+        )
+    return found
+
+
+def scrape_real_discount(sess, pages: int = 4) -> list[CouponCandidate]:
+    out: list[CouponCandidate] = []
+    for p in range(1, pages + 1):
+        try:
+            r = sess.get(
+                f"https://cdn.real.discount/api/courses?page={p}&limit=50&sortBy=sale_start",
+                timeout=15,
+            )
+            if r.status_code != 200:
+                continue
+            items = r.json().get("items") or []
+            for it in items:
+                if float(it.get("sale_price") or 0) > 0:
+                    continue
+                url = str(it.get("url") or "")
+                m = COUPON_URL_RE.search(url)
+                if not m:
+                    continue
+                slug, code = m.group(1), m.group(2)
+                cid = int(slug) if slug.isdigit() else None
+                out.append(
+                    CouponCandidate(
+                        course_id=cid,
+                        slug=slug,
+                        coupon_code=code,
+                        title=str(it.get("name") or slug),
+                        source="RealDiscount",
+                        url=url,
+                        category=str(it.get("category") or ""),
+                        language=str(it.get("language") or ""),
+                        rating=float(it.get("rating") or 0.0),
+                    )
+                )
+        except Exception as exc:
+            logger.debug(f"RealDiscount page {p} note: {exc}")
+    return out
+
+
+def scrape_html_coupon_pages(sess) -> list[CouponCandidate]:
+    """Scrapes DiscUdemy, Coursevania, TutorialBar, UdemyFreebies, CouponScorpion, IDownloadCoupon."""
+    candidates: list[CouponCandidate] = []
+    sources = [
+        ("DiscUdemy", "https://www.discudemy.com/all"),
+        ("Coursevania", "https://coursevania.com/courses/"),
+        ("TutorialBar", "https://www.tutorialbar.com/all-courses/"),
+        ("UdemyFreebies", "https://www.udemyfreebies.com/"),
+        ("CouponScorpion", "https://couponscorpion.com/"),
+        ("IDownloadCoupon", "https://idownloadcoupon.com/"),
+    ]
+    for src_name, index_url in sources:
+        try:
+            r = sess.get(index_url, timeout=14)
+            if r.status_code != 200:
+                continue
+            candidates.extend(_extract_udemy_candidates_from_html(r.text, src_name))
+            # Follow up to 15 deal-detail links for sites that wrap udemy links on inner pages
+            if src_name in ("DiscUdemy", "TutorialBar", "CouponScorpion", "UdemyFreebies"):
+                domain = urllib.parse.urlparse(index_url).netloc
+                inner_links = re.findall(
+                    rf'href=["\'](https?://{re.escape(domain)}/(?!all|page|category|tag|wp-|author)[^"\'#?]+)["\']',
+                    r.text,
+                    flags=re.IGNORECASE,
+                )
+                seen_inner = []
+                for lk in inner_links:
+                    if lk not in seen_inner and lk.rstrip("/") != index_url.rstrip("/"):
+                        seen_inner.append(lk)
+                    if len(seen_inner) >= 12:
+                        break
+                for lk in seen_inner:
+                    try:
+                        ir = sess.get(lk, timeout=10)
+                        if ir.status_code == 200:
+                            candidates.extend(_extract_udemy_candidates_from_html(ir.text, src_name))
+                    except Exception:
+                        pass
+        except Exception as exc:
+            logger.debug(f"{src_name} scrape note: {exc}")
+    return candidates
+
+
+def _udemy_headers(creds: dict[str, str], referer: str = "https://www.udemy.com/") -> dict[str, str]:
+    at = creds.get("access_token", "")
+    headers = {
+        "Referer": referer,
+        "Origin": "https://www.udemy.com",
+        "X-Requested-With": "XMLHttpRequest",
+        "Accept": "application/json, text/plain, */*",
+    }
+    if at:
+        headers["Authorization"] = f"Bearer {at}"
+        headers["X-Udemy-Authorization"] = f"Bearer {at}"
+    if creds.get("csrf_token"):
+        headers["X-CSRFToken"] = creds["csrf_token"]
+    return headers
+
+
+def _udemy_cookies(creds: dict[str, str]) -> dict[str, str]:
+    ck = {"access_token": creds.get("access_token", "")}
+    if creds.get("client_id"):
+        ck["client_id"] = creds["client_id"]
+    if creds.get("csrf_token"):
+        ck["csrftoken"] = creds["csrf_token"]
+    return ck
+
+
+def verify_udemy_session(sess, creds: dict[str, str]) -> tuple[bool, str]:
+    if not creds.get("access_token"):
+        return False, "No Udemy access_token configured."
+    try:
+        r = sess.get(
+            f"{UDEMY_API_BASE}/contexts/me/?header=true",
+            headers=_udemy_headers(creds),
+            cookies=_udemy_cookies(creds),
+            timeout=15,
+        )
+        if r.status_code in (401, 403):
+            return False, f"Udemy session expired or blocked (HTTP {r.status_code})."
+        if r.status_code != 200:
+            return False, f"Unexpected status HTTP {r.status_code}"
+        data = r.json()
+        user_obj = (data.get("header") or {}).get("user") or data.get("user") or {}
+        if not user_obj or not user_obj.get("id"):
+            return False, "Udemy cookie invalid or logged out (user id missing)."
+        disp = str(user_obj.get("display_name") or user_obj.get("name") or user_obj.get("email") or "Udemy User")
+        return True, disp
+    except Exception as exc:
+        return False, str(exc)
+
+
+def _resolve_course_id_from_slug(sess, creds: dict[str, str], slug: str) -> Optional[int]:
+    if slug.isdigit():
+        return int(slug)
+    try:
+        r = sess.get(
+            f"{UDEMY_API_BASE}/courses/{slug}/?fields[course]=id,title",
+            headers=_udemy_headers(creds),
+            cookies=_udemy_cookies(creds),
+            timeout=12,
+        )
+        if r.status_code == 200:
+            cid = r.json().get("id")
+            if cid:
+                return int(cid)
+    except Exception:
+        pass
+    return None
+
+
+def check_and_enroll_course(
+    sess,
+    creds: dict[str, str],
+    cand: CouponCandidate,
+) -> tuple[str, str]:
+    """
+    Verifies course ownership & 100% free coupon price via course-landing-components,
+    then submits free checkout if verified 0.0. Returns (status, detail).
+    """
+    cid = cand.course_id or _resolve_course_id_from_slug(sess, creds, cand.slug)
+    if not cid:
+        return "skipped", "Course ID resolve failed"
+    cand.course_id = cid
+
+    referer = cand.url or f"https://www.udemy.com/course/{cand.slug}/?couponCode={cand.coupon_code}"
+    clc_url = (
+        f"{UDEMY_API_BASE}/course-landing-components/{cid}/me/"
+        f"?components=purchase,buy_button&couponCode={urllib.parse.quote(cand.coupon_code)}"
+    )
+    r = sess.get(clc_url, headers=_udemy_headers(creds, referer=referer), cookies=_udemy_cookies(creds), timeout=15)
+    if r.status_code in (401, 403):
+        return "auth_expired", f"HTTP {r.status_code}"
+    if r.status_code != 200:
+        return "failed", f"CLC HTTP {r.status_code}"
+
+    pdata = (r.json().get("purchase") or {}).get("data") or {}
+    if pdata.get("is_valid_student") or pdata.get("purchase_date"):
+        return "already_owned", "Already enrolled"
+
+    pricing = pdata.get("pricing_result") or {}
+    raw_amt = (pricing.get("price") or {}).get("amount")
+    amount = float(raw_amt) if raw_amt is not None else -1.0
+    if amount != 0.0:
+        return "expired_or_paid", f"Price is {amount} (coupon expired/limited)"
+
+    payload = {
+        "checkout_environment": "b2c",
+        "is_cart": True,
+        "shopping_cart": {
+            "items": [
+                {
+                    "buyable_id": cid,
+                    "buyable_type": "course",
+                    "discount_info": {"code": cand.coupon_code},
+                }
+            ]
+        },
+        "payment_info": {
+            "payment_processor": "free-course",
+            "purchase_price": 0.0,
+        },
+    }
+    chk = sess.post(
+        f"{UDEMY_API_BASE}/checkout/users/me/checkout-submit/",
+        json=payload,
+        headers=_udemy_headers(creds, referer=referer),
+        cookies=_udemy_cookies(creds),
+        timeout=20,
+    )
+    if chk.status_code in (200, 201):
+        return "enrolled", "Enrolled 100% free"
+    if chk.status_code in (401, 403):
+        return "auth_expired", f"Checkout HTTP {chk.status_code}"
+    if chk.status_code == 429:
+        return "rate_limited", "HTTP 429 Rate Limited"
+    return "failed", f"Checkout HTTP {chk.status_code}"
+
+
+def _send_telegram_admin_alert(text: str) -> None:
+    token = os.getenv("TELEGRAM_BOT_TOKEN") or os.getenv("BOT_TOKEN") or os.getenv("KIND_DOC_BOT_TOKEN") or ""
+    if not token:
+        try:
+            from dotenv import dotenv_values
+            vals = dotenv_values(".env")
+            token = vals.get("TELEGRAM_BOT_TOKEN") or vals.get("BOT_TOKEN") or ""
+        except Exception:
+            pass
+    if not token:
+        return
+    for adm in ADMIN_IDS:
+        try:
+            data = urllib.parse.urlencode(
+                {"chat_id": adm, "text": text, "parse_mode": "HTML", "disable_web_page_preview": "true"}
+            ).encode("utf-8")
+            req = urllib.request.Request(f"https://api.telegram.org/bot{token}/sendMessage", data=data)
+            with urllib.request.urlopen(req, timeout=12):
+                pass
+        except Exception as exc:
+            logger.debug(f"Telegram alert note ({adm}): {exc}")
+
+
+def run_udemy_auto_enroll_sync(
+    max_enrollments: int = 25,
+    notify_telegram: bool = True,
+    db_path=DEFAULT_DB_PATH,
+) -> dict[str, Any]:
+    """
+    Runs full multi-source scrape -> deduplicate -> verify 0.0 -> enroll cycle.
+    """
+    creds = load_udemy_credentials(db_path)
+    sess = _make_http_session()
+    ok, user_info = verify_udemy_session(sess, creds)
+    if not ok:
+        _update_udemy_status("expired", summary=user_info, db_path=db_path)
+        if notify_telegram:
+            _send_telegram_admin_alert(
+                "⚠️ <b>Udemy Auto-Enroller: Login / Cookie Expired!</b>\n"
+                f"Reason: <code>{html.escape(user_info)}</code>\n\n"
+                "Refresh karne ke liye DM me bhejein:\n"
+                "<code>/udemy_cookie access_token=...; client_id=...</code>"
+            )
+        return {"ok": False, "error": user_info, "enrolled": 0, "owned": 0, "expired": 0}
+
+    _update_udemy_status("active", account_name=user_info, db_path=db_path)
+    known_ids = _get_known_course_ids(db_path)
+
+    all_cands = scrape_real_discount(sess, pages=4) + scrape_html_coupon_pages(sess)
+    dedup_cands: list[CouponCandidate] = []
+    seen_keys: set[tuple[str, str]] = set()
+    for c in all_cands:
+        if c.course_id and c.course_id in known_ids:
+            continue
+        k = (c.slug.lower(), c.coupon_code)
+        if k in seen_keys:
+            continue
+        seen_keys.add(k)
+        dedup_cands.append(c)
+
+    enrolled_titles: list[str] = []
+    owned_cnt = 0
+    expired_cnt = 0
+    failed_cnt = 0
+    auth_broken = False
+
+    for cand in dedup_cands:
+        if max_enrollments > 0 and len(enrolled_titles) >= max_enrollments:
+            break
+        status, detail = check_and_enroll_course(sess, creds, cand)
+        if status == "auth_expired":
+            auth_broken = True
+            break
+        if status == "rate_limited":
+            time.sleep(20.0)
+            continue
+        if cand.course_id:
+            _record_course_result(
+                cand.course_id, cand.slug, cand.title, cand.coupon_code, cand.source, status, db_path=db_path
+            )
+            known_ids.add(cand.course_id)
+        if status == "enrolled":
+            enrolled_titles.append(f"{cand.title} [{cand.source}]")
+            time.sleep(random.uniform(2.5, 4.5))
+        elif status == "already_owned":
+            owned_cnt += 1
+        elif status == "expired_or_paid":
+            expired_cnt += 1
+        else:
+            failed_cnt += 1
+
+    summary = (
+        f"Enrolled: {len(enrolled_titles)} | Already Owned: {owned_cnt} | "
+        f"Expired/Paid: {expired_cnt} | Scanned: {len(dedup_cands)}"
+    )
+    if auth_broken:
+        _update_udemy_status("expired", summary=f"Auth expired mid-run ({summary})", db_path=db_path)
+    else:
+        _update_udemy_status("active", summary=summary, account_name=user_info, db_path=db_path)
+
+    if notify_telegram:
+        sample_list = "\n".join(f"• {html.escape(t[:65])}" for t in enrolled_titles[:10])
+        extra = f"\n<i>...and {len(enrolled_titles) - 10} more</i>" if len(enrolled_titles) > 10 else ""
+        msg = (
+            f"🎓 <b>Udemy 24h Auto-Enroller Report</b>\n"
+            f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"👤 <b>Account:</b> <code>{html.escape(user_info)}</code>\n"
+            f"✅ <b>New Enrolled:</b> <code>{len(enrolled_titles)}</code>\n"
+            f"♻️ <b>Already Owned:</b> <code>{owned_cnt}</code>\n"
+            f"⏳ <b>Expired/Paid Skipped:</b> <code>{expired_cnt}</code>\n"
+            f"🔍 <b>Fresh Candidates:</b> <code>{len(dedup_cands)}</code>\n"
+        )
+        if sample_list:
+            msg += f"\n📚 <b>Newly Added:</b>\n{sample_list}{extra}\n"
+        if auth_broken:
+            msg += "\n⚠️ <b>Session expired mid-run!</b> Send <code>/udemy_cookie ...</code> to refresh."
+        _send_telegram_admin_alert(msg)
+
+    return {
+        "ok": not auth_broken,
+        "account_name": user_info,
+        "enrolled": len(enrolled_titles),
+        "owned": owned_cnt,
+        "expired": expired_cnt,
+        "failed": failed_cnt,
+        "scanned": len(dedup_cands),
+        "summary": summary,
+    }
+
+
+async def run_udemy_auto_enroll_async(max_enrollments: int = 25, notify_telegram: bool = True) -> dict[str, Any]:
+    return await asyncio.to_thread(run_udemy_auto_enroll_sync, max_enrollments, notify_telegram)
+
+
+if __name__ == "__main__":
+    import argparse
+
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
+    parser = argparse.ArgumentParser(description="Kind Doctor Udemy Auto-Enroller")
+    parser.add_argument("--run", action="store_true", help="Run full 24h coupon scrape & enrollment")
+    parser.add_argument("--status", action="store_true", help="Print current Udemy status")
+    parser.add_argument("--max", type=int, default=int(os.getenv("UDEMY_MAX_PER_RUN", "25")), help="Max enrollments per run (0=unlimited)")
+    parser.add_argument("--no-notify", action="store_true", help="Suppress Telegram alert")
+    args = parser.parse_args()
+
+    if args.status:
+        print(json.dumps(get_udemy_stats(), indent=2))
+    else:
+        res = run_udemy_auto_enroll_sync(max_enrollments=args.max, notify_telegram=not args.no_notify)
+        print(json.dumps(res, indent=2))

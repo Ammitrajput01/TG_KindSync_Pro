@@ -171,6 +171,7 @@ PUBLIC_ALLOWED_COMMANDS = (
     "/userinfo", "/whois", "/botinfo", "/about",
     "/engine", "/status", "/polyglot", "/accelerator", "/backup", "/clean", "/cleanbot", "/sangmata",
     "/vps", "/vpsstatus", "/live", "/vpslive", "/vpsflush", "/flushvps",
+    "/udemy_cookie", "/udemy_run", "/udemy_status",
     "/phone", "/email", "/phonelookup", "/emaillookup",
     "/calc", "/dose", "/formula", "/score",
     "/bmi", "/bsa", "/gfr", "/pedia", "/burns", "/uop", "/edd", "/psm",
@@ -14487,6 +14488,68 @@ class DeviTelegramBot:
             except Exception as e:
                 logger.error(f"Backup generation failed: {e}")
                 await self._send_message(session, chat_id, f"❌ **Backup generation failed:** {e}", message_thread_id=thread_id)
+
+        elif cmd in ("/udemy_cookie", "/udemy_run", "/udemy_status"):
+            if not self.is_admin(admin_id):
+                await self._send_message(session, chat_id, "⛔ Restricted to Master Admins.", message_thread_id=thread_id)
+                return
+            from devi.operator.udemy_enroller import (
+                _make_http_session,
+                get_udemy_stats,
+                parse_udemy_cookie_input,
+                run_udemy_auto_enroll_async,
+                save_udemy_credentials,
+                verify_udemy_session,
+            )
+            if cmd == "/udemy_cookie":
+                raw_ck = text.split(None, 1)[1].strip() if len(text.split(None, 1)) > 1 else ""
+                at, cid, csrf = parse_udemy_cookie_input(raw_ck)
+                if not at:
+                    await self._send_message(
+                        session, chat_id,
+                        "🎓 <b>Udemy Cookie Setup</b>\n"
+                        "Send: <code>/udemy_cookie access_token=...; client_id=...</code>\n"
+                        "<i>(Ya space-separated: /udemy_cookie &lt;access_token&gt; &lt;client_id&gt;)</i>",
+                        message_thread_id=thread_id, parse_mode="HTML"
+                    )
+                    return
+                creds = {"access_token": at, "client_id": cid, "csrf_token": csrf}
+                ok_sess, info_sess = await asyncio.to_thread(verify_udemy_session, _make_http_session(), creds)
+                if not ok_sess:
+                    await self._send_message(
+                        session, chat_id,
+                        f"❌ <b>Udemy Cookie Invalid/Expired:</b> <code>{html.escape(info_sess)}</code>",
+                        message_thread_id=thread_id, parse_mode="HTML"
+                    )
+                    return
+                await asyncio.to_thread(save_udemy_credentials, at, cid, csrf, info_sess, "active")
+                await self._send_message(
+                    session, chat_id,
+                    f"✅ <b>Udemy Session Linked!</b>\n👤 Account: <code>{html.escape(info_sess)}</code>\n"
+                    "⏰ Auto-enroller har 24h par chalega. Turant chalane ke liye <code>/udemy_run</code> bhejein.",
+                    message_thread_id=thread_id, parse_mode="HTML"
+                )
+            elif cmd == "/udemy_status":
+                st = await asyncio.to_thread(get_udemy_stats)
+                await self._send_message(
+                    session, chat_id,
+                    f"🎓 <b>Udemy 24h Auto-Enroller Status</b>\n"
+                    f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+                    f"• <b>Session:</b> <code>{html.escape(st['status'])}</code> ({html.escape(st['account_name'] or 'N/A')})\n"
+                    f"• <b>Total Enrolled:</b> <code>{st['total_enrolled']}</code>\n"
+                    f"• <b>Already Owned Skipped:</b> <code>{st['total_owned']}</code>\n"
+                    f"• <b>Last Run:</b> <code>{html.escape(st['last_run_summary'] or 'Never')}</code>",
+                    message_thread_id=thread_id, parse_mode="HTML"
+                )
+            elif cmd == "/udemy_run":
+                await self._send_message(
+                    session, chat_id,
+                    "🚀 <b>Udemy Auto-Enroller Started!</b> 7 coupon sources scan ho rahe hain...",
+                    message_thread_id=thread_id, parse_mode="HTML"
+                )
+                async def _bg_udemy():
+                    await run_udemy_auto_enroll_async(max_enrollments=0, notify_telegram=True)
+                self.create_tracked_task(_bg_udemy())
 
         elif cmd in ("/kill", "/kill_all", "/killall", "/unlock_db"):
             if not self.is_admin(admin_id):
