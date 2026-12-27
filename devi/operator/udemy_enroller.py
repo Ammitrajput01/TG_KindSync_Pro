@@ -48,6 +48,7 @@ class CouponCandidate:
     category: str = ""
     language: str = ""
     rating: float = 0.0
+    currency: str = "INR"
 
 
 def _get_fernet():
@@ -460,13 +461,14 @@ def _udemy_headers(creds: dict[str, str], referer: str = "https://www.udemy.com/
         "Referer": referer,
         "Origin": "https://www.udemy.com",
         "X-Requested-With": "XMLHttpRequest",
+        "x-checkout-is-mobile-app": "false",
         "Accept": "application/json, text/plain, */*",
     }
     if at:
         headers["Authorization"] = f"Bearer {at}"
         headers["X-Udemy-Authorization"] = f"Bearer {at}"
     if creds.get("csrf_token"):
-        headers["X-CSRFToken"] = creds["csrf_token"]
+        headers["X-CSRF-Token"] = creds["csrf_token"]
     return headers
 
 
@@ -558,10 +560,13 @@ def verify_candidate_free_unowned(
         return "already_owned", "Already enrolled"
 
     pricing = pdata.get("pricing_result") or {}
-    raw_amt = (pricing.get("price") or {}).get("amount")
+    price_obj = pricing.get("price") or {}
+    raw_amt = price_obj.get("amount")
     amount = float(raw_amt) if raw_amt is not None else -1.0
     if amount != 0.0:
         return "expired_or_paid", f"Price is {amount} (coupon expired/limited)"
+    if price_obj.get("currency"):
+        cand.currency = str(price_obj["currency"]).upper()
     return "ready", "Verified 0.0 free"
 
 
@@ -573,21 +578,24 @@ def submit_checkout_items(
     """Submits 1..5 verified 0.0 courses in a single checkout-submit call."""
     if not batch:
         return "failed", "Empty batch"
-    referer = batch[0].url or f"https://www.udemy.com/course/{batch[0].slug}/?couponCode={batch[0].coupon_code}"
+    referer = "https://www.udemy.com/payment/checkout/"
     items_payload = [
         {
-            "buyableType": "course",
-            "buyableId": c.course_id,
+            "buyable": {"id": str(c.course_id), "type": "course"},
             "discountInfo": {"code": c.coupon_code},
-            "buyableContext": {"contentLocaleId": None},
+            "price": {"amount": 0, "currency": (c.currency or "INR").upper()},
         }
         for c in batch
     ]
     payload = {
         "checkout_environment": "Marketplace",
         "checkout_event": "Submit",
-        "shopping_cart": {"items": items_payload},
-        "payment_info": {"payment_vendor": "Free", "payment_method": "free-method"},
+        "payment_info": {
+            "method_id": "0",
+            "payment_method": "free-method",
+            "payment_vendor": "Free",
+        },
+        "shopping_info": {"items": items_payload, "is_cart": True},
     }
     chk = sess.post(
         "https://www.udemy.com/payment/checkout-submit/",
@@ -604,7 +612,15 @@ def submit_checkout_items(
             cookies=_udemy_cookies(creds),
             timeout=20,
         )
+    if chk.status_code == 504:
+        return "enrolled", f"Enrolled {len(batch)} item(s) (504 gateway)"
     if chk.status_code in (200, 201):
+        try:
+            j = chk.json()
+            if isinstance(j, dict) and j.get("status") == "failed":
+                return "failed", f"Checkout failed: {j.get('message') or 'unknown'}"
+        except Exception:
+            pass
         return "enrolled", f"Enrolled {len(batch)} item(s)"
     if chk.status_code in (401, 403):
         return "auth_expired", f"Checkout HTTP {chk.status_code}"

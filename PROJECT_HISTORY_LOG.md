@@ -2,6 +2,12 @@
 
 This log permanently documents root causes, architectural patterns, historical bugs, and applied fixes across all systems.
 
+## 📅 Log Entry: Monday, 28 December 2026 | 01:12 AM IST
+
+### 145. Fixed Udemy Checkout Payload Schema (`shopping_info` + `buyable` + `payment_info.method_id`)
+* **Forensic Root Cause**: `submit_checkout_items()` in `devi/operator/udemy_enroller.py` sent `shopping_cart` + `buyableId`/`buyableType`, causing Udemy `/payment/checkout-submit/` to reject free checkouts with `HTTP 400: "We couldn't complete this purchase. Please try again."`.
+* **Applied Fix**: Aligned `submit_checkout_items()`, `_udemy_headers()`, and `verify_candidate_free_unowned()` with live `techtanic` checkout schema (`shopping_info` with `is_cart: True`, `buyable: {"id": str(course_id), "type": "course"}`, `price: {"amount": 0, "currency": cand.currency}`, `payment_info.method_id: "0"`, `Referer: https://www.udemy.com/payment/checkout/`, `x-checkout-is-mobile-app: false`, and `504` gateway handling). Updated `tests/test_udemy_enroller.py`.
+
 ## 📅 Log Entry: Monday, 28 December 2026 | 01:05 AM IST
 
 ### 144. Added `DEVI_TELEGRAM_BOT_TOKEN` Lookup to `udemy_enroller._get_bot_token()`

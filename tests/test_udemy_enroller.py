@@ -80,6 +80,9 @@ def test_check_and_enroll_course_verifies_zero_price(monkeypatch):
     assert len(sess.posts) == 1
     assert sess.posts[0][0] == "https://www.udemy.com/payment/checkout-submit/"
     assert sess.posts[0][1]["payment_info"]["payment_vendor"] == "Free"
+    assert sess.posts[0][1]["payment_info"]["method_id"] == "0"
+    assert sess.posts[0][1]["shopping_info"]["is_cart"] is True
+    assert sess.posts[0][1]["shopping_info"]["items"][0]["buyable"] == {"id": "12345", "type": "course"}
 
 
 def test_run_udemy_auto_enroll_skips_paid_and_records(tmp_path, monkeypatch):
@@ -168,7 +171,7 @@ def test_batch_cart_checkout_enrolls_5_in_one_call(tmp_path, monkeypatch):
                 }
             })
         def post(self, url, json=None, **kwargs):
-            post_batches.append(len((json or {}).get("shopping_cart", {}).get("items", [])))
+            post_batches.append(len((json or {}).get("shopping_info", {}).get("items", [])))
             return FakeResp(200, {"status": "succeeded"})
 
     monkeypatch.setattr("devi.operator.udemy_enroller._make_http_session", lambda: FakeSess())
