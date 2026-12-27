@@ -140,3 +140,47 @@ def test_prune_udemy_dump_keeps_enrolled_and_owned(tmp_path):
     assert st["total_owned"] == 1
     assert st["total_tracked"] == 2
 
+
+def test_batch_cart_checkout_enrolls_5_in_one_call(tmp_path, monkeypatch):
+    dbp = tmp_path / "udemy_batch.sqlite"
+    save_udemy_credentials("tok", "cid", "", "Amit Singh", "active", db_path=dbp)
+
+    class FakeResp:
+        def __init__(self, code, data):
+            self.status_code = code
+            self._data = data
+        def json(self):
+            return self._data
+
+    post_batches = []
+
+    class FakeSess:
+        def get(self, url, **kwargs):
+            if "contexts/me" in url:
+                return FakeResp(200, {"header": {"user": {"id": 1, "display_name": "Amit Singh"}}})
+            return FakeResp(200, {
+                "purchase": {
+                    "data": {
+                        "is_valid_student": False,
+                        "purchase_date": None,
+                        "pricing_result": {"price": {"amount": 0.0}},
+                    }
+                }
+            })
+        def post(self, url, json=None, **kwargs):
+            post_batches.append(len((json or {}).get("shopping_cart", {}).get("items", [])))
+            return FakeResp(200, {"status": "succeeded"})
+
+    monkeypatch.setattr("devi.operator.udemy_enroller._make_http_session", lambda: FakeSess())
+    monkeypatch.setattr(
+        "devi.operator.udemy_enroller.scrape_real_discount",
+        lambda s, pages=4: [
+            CouponCandidate(100 + i, str(100 + i), f"C{i}", f"Course {i}", "RealDiscount", "")
+            for i in range(5)
+        ],
+    )
+    monkeypatch.setattr("devi.operator.udemy_enroller.scrape_html_coupon_pages", lambda s: [])
+    res = run_udemy_auto_enroll_sync(max_enrollments=0, notify_telegram=False, db_path=dbp)
+    assert res["enrolled"] == 5
+    assert post_batches == [5]
+

@@ -2,6 +2,14 @@
 
 This log permanently documents root causes, architectural patterns, historical bugs, and applied fixes across all systems.
 
+## 📅 Log Entry: Monday, 28 December 2026 | 12:48 AM IST
+
+### 141. Added 2-Hop `/go/` Redirect Resolver, 5-Course Batch Cart Checkout & Auto-Pull Timer
+* **Applied Upgrades**:
+  - `devi/operator/udemy_enroller.py`: Added `urljoin` relative-link + 2-hop `/go/` / `/out/` redirect resolution across all 6 HTML coupon aggregators, and 5-course batch `shopping_cart.items` checkout (`submit_checkout_items`) with automatic single-item fallback (cuts checkout API calls by 5x to prevent `429` throttles).
+  - `tests/test_udemy_enroller.py`: Added `test_batch_cart_checkout_enrolls_5_in_one_call`.
+  - Oracle VPS `tg-udemy-enroller.service`: Added `ExecStartPre=-/usr/bin/git pull --ff-only origin main` for 24h auto-updates.
+
 ## 📅 Log Entry: Monday, 28 December 2026 | 12:42 AM IST
 
 ### 140. Added Self-Cleaning Auto-Dump & Log Rotator (`prune_udemy_dump`)

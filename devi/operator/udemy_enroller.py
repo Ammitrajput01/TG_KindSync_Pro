@@ -397,7 +397,7 @@ def scrape_real_discount(sess, pages: int = 4) -> list[CouponCandidate]:
 
 
 def scrape_html_coupon_pages(sess) -> list[CouponCandidate]:
-    """Scrapes DiscUdemy, Coursevania, TutorialBar, UdemyFreebies, CouponScorpion, IDownloadCoupon."""
+    """Scrapes DiscUdemy, Coursevania, TutorialBar, UdemyFreebies, CouponScorpion, IDownloadCoupon (with 2-hop /go/ resolver)."""
     candidates: list[CouponCandidate] = []
     sources = [
         ("DiscUdemy", "https://www.discudemy.com/all"),
@@ -407,33 +407,48 @@ def scrape_html_coupon_pages(sess) -> list[CouponCandidate]:
         ("CouponScorpion", "https://couponscorpion.com/"),
         ("IDownloadCoupon", "https://idownloadcoupon.com/"),
     ]
+    skip_seg = re.compile(r"/(?:all|page|category|tag|wp-|author|contact|about|privacy|terms|login|register|feed|comments)(?:/|$)", re.I)
     for src_name, index_url in sources:
         try:
             r = sess.get(index_url, timeout=14)
             if r.status_code != 200:
                 continue
             candidates.extend(_extract_udemy_candidates_from_html(r.text, src_name))
-            # Follow up to 15 deal-detail links for sites that wrap udemy links on inner pages
-            if src_name in ("DiscUdemy", "TutorialBar", "CouponScorpion", "UdemyFreebies"):
-                domain = urllib.parse.urlparse(index_url).netloc
-                inner_links = re.findall(
-                    rf'href=["\'](https?://{re.escape(domain)}/(?!all|page|category|tag|wp-|author)[^"\'#?]+)["\']',
-                    r.text,
-                    flags=re.IGNORECASE,
-                )
-                seen_inner = []
-                for lk in inner_links:
-                    if lk not in seen_inner and lk.rstrip("/") != index_url.rstrip("/"):
-                        seen_inner.append(lk)
-                    if len(seen_inner) >= 12:
-                        break
-                for lk in seen_inner:
-                    try:
-                        ir = sess.get(lk, timeout=10)
-                        if ir.status_code == 200:
-                            candidates.extend(_extract_udemy_candidates_from_html(ir.text, src_name))
-                    except Exception:
-                        pass
+            domain = urllib.parse.urlparse(index_url).netloc
+            raw_hrefs = re.findall(r'href=["\']([^"\'#]+)["\']', r.text, flags=re.IGNORECASE)
+            seen_inner: list[str] = []
+            for h in raw_hrefs:
+                full = urllib.parse.urljoin(index_url, h.strip())
+                pu = urllib.parse.urlparse(full)
+                if pu.netloc != domain or full.rstrip("/") == index_url.rstrip("/"):
+                    continue
+                if skip_seg.search(pu.path) or len(pu.path.strip("/")) < 3:
+                    continue
+                if full not in seen_inner:
+                    seen_inner.append(full)
+                if len(seen_inner) >= 15:
+                    break
+
+            for lk in seen_inner:
+                try:
+                    ir = sess.get(lk, timeout=10, allow_redirects=True)
+                    if ir.status_code != 200:
+                        continue
+                    candidates.extend(_extract_udemy_candidates_from_html(ir.url, src_name))
+                    candidates.extend(_extract_udemy_candidates_from_html(ir.text, src_name))
+                    # 2-hop /go/ or /out/ wrapper links
+                    go_hrefs = re.findall(r'href=["\']([^"\']*(?:/go/|/out/|couponami\.com/go)[^"\']*)["\']', ir.text, flags=re.I)
+                    for gh in go_hrefs[:3]:
+                        g_url = urllib.parse.urljoin(lk, gh.strip())
+                        try:
+                            gr = sess.get(g_url, timeout=10, allow_redirects=True)
+                            candidates.extend(_extract_udemy_candidates_from_html(gr.url, src_name))
+                            if gr.status_code == 200:
+                                candidates.extend(_extract_udemy_candidates_from_html(gr.text, src_name))
+                        except Exception:
+                            pass
+                except Exception:
+                    pass
         except Exception as exc:
             logger.debug(f"{src_name} scrape note: {exc}")
     return candidates
@@ -514,15 +529,12 @@ def _extract_retry_after_sec(resp_text: str, default: int = 65) -> int:
     return default
 
 
-def check_and_enroll_course(
+def verify_candidate_free_unowned(
     sess,
     creds: dict[str, str],
     cand: CouponCandidate,
 ) -> tuple[str, str]:
-    """
-    Verifies course ownership & 100% free coupon price via course-landing-components,
-    then submits free checkout if verified 0.0. Returns (status, detail).
-    """
+    """Verifies course ID, ownership, and 100% free (0.0) coupon price before checkout."""
     cid = cand.course_id or _resolve_course_id_from_slug(sess, creds, cand.slug)
     if not cid:
         return "skipped", "Course ID resolve failed"
@@ -550,47 +562,67 @@ def check_and_enroll_course(
     amount = float(raw_amt) if raw_amt is not None else -1.0
     if amount != 0.0:
         return "expired_or_paid", f"Price is {amount} (coupon expired/limited)"
+    return "ready", "Verified 0.0 free"
 
+
+def submit_checkout_items(
+    sess,
+    creds: dict[str, str],
+    batch: list[CouponCandidate],
+) -> tuple[str, str]:
+    """Submits 1..5 verified 0.0 courses in a single checkout-submit call."""
+    if not batch:
+        return "failed", "Empty batch"
+    referer = batch[0].url or f"https://www.udemy.com/course/{batch[0].slug}/?couponCode={batch[0].coupon_code}"
+    items_payload = [
+        {
+            "buyableType": "course",
+            "buyableId": c.course_id,
+            "discountInfo": {"code": c.coupon_code},
+            "buyableContext": {"contentLocaleId": None},
+        }
+        for c in batch
+    ]
     payload = {
         "checkout_environment": "Marketplace",
         "checkout_event": "Submit",
-        "shopping_cart": {
-            "items": [
-                {
-                    "buyableType": "course",
-                    "buyableId": cid,
-                    "discountInfo": {"code": cand.coupon_code},
-                    "buyableContext": {"contentLocaleId": None},
-                }
-            ]
-        },
-        "payment_info": {
-            "payment_vendor": "Free",
-            "payment_method": "free-method",
-        },
+        "shopping_cart": {"items": items_payload},
+        "payment_info": {"payment_vendor": "Free", "payment_method": "free-method"},
     }
     chk = sess.post(
         "https://www.udemy.com/payment/checkout-submit/",
         json=payload,
         headers=_udemy_headers(creds, referer=referer),
         cookies=_udemy_cookies(creds),
-        timeout=20,
+        timeout=25,
     )
-    if chk.status_code == 400 and not cand.coupon_code:
+    if chk.status_code == 400 and len(batch) == 1 and not batch[0].coupon_code:
         chk = sess.post(
             f"{UDEMY_API_BASE}/users/me/subscribed-courses/",
-            json={"course_id": cid},
+            json={"course_id": batch[0].course_id},
             headers=_udemy_headers(creds, referer=referer),
             cookies=_udemy_cookies(creds),
             timeout=20,
         )
     if chk.status_code in (200, 201):
-        return "enrolled", "Enrolled 100% free"
+        return "enrolled", f"Enrolled {len(batch)} item(s)"
     if chk.status_code in (401, 403):
         return "auth_expired", f"Checkout HTTP {chk.status_code}"
     if chk.status_code == 429:
         return "rate_limited", str(_extract_retry_after_sec(chk.text))
     return "failed", f"Checkout HTTP {chk.status_code}"
+
+
+def check_and_enroll_course(
+    sess,
+    creds: dict[str, str],
+    cand: CouponCandidate,
+) -> tuple[str, str]:
+    """Single-course verify + enroll wrapper."""
+    st, det = verify_candidate_free_unowned(sess, creds, cand)
+    if st != "ready":
+        return st, det
+    return submit_checkout_items(sess, creds, [cand])
 
 
 def _send_telegram_admin_alert(text: str) -> None:
@@ -654,39 +686,88 @@ def run_udemy_auto_enroll_sync(
         dedup_cands.append(c)
 
     enrolled_titles: list[str] = []
+    ready_batch: list[CouponCandidate] = []
     owned_cnt = 0
     expired_cnt = 0
     failed_cnt = 0
     auth_broken = False
+    BATCH_SIZE = 5
+
+    def _flush_batch() -> None:
+        nonlocal failed_cnt, auth_broken
+        if not ready_batch or auth_broken:
+            return
+        b_status, b_detail = submit_checkout_items(sess, creds, ready_batch)
+        if b_status == "rate_limited":
+            wait_s = int(b_detail) if str(b_detail).isdigit() else 65
+            logger.info(f"⏳ Batch checkout 429 — sleeping {wait_s}s and retrying {len(ready_batch)} items...")
+            time.sleep(wait_s)
+            b_status, b_detail = submit_checkout_items(sess, creds, ready_batch)
+        if b_status == "auth_expired":
+            auth_broken = True
+            ready_batch.clear()
+            return
+        if b_status == "enrolled":
+            for c in ready_batch:
+                if c.course_id:
+                    _record_course_result(c.course_id, c.slug, c.title, c.coupon_code, c.source, "enrolled", db_path=db_path)
+                    known_ids.add(c.course_id)
+                enrolled_titles.append(f"{c.title} [{c.source}]")
+            time.sleep(random.uniform(3.0, 5.0))
+        else:
+            # Fallback to single-item checkout so 1 bad coupon in a batch never blocks the other 4
+            for c in ready_batch:
+                s_st, s_det = submit_checkout_items(sess, creds, [c])
+                if s_st == "rate_limited":
+                    time.sleep(int(s_det) if str(s_det).isdigit() else 65)
+                    s_st, s_det = submit_checkout_items(sess, creds, [c])
+                if s_st == "auth_expired":
+                    auth_broken = True
+                    break
+                if c.course_id and s_st != "rate_limited":
+                    _record_course_result(c.course_id, c.slug, c.title, c.coupon_code, c.source, s_st, db_path=db_path)
+                    known_ids.add(c.course_id)
+                if s_st == "enrolled":
+                    enrolled_titles.append(f"{c.title} [{c.source}]")
+                    time.sleep(random.uniform(2.5, 4.0))
+                else:
+                    failed_cnt += 1
+        ready_batch.clear()
 
     for cand in dedup_cands:
-        if max_enrollments > 0 and len(enrolled_titles) >= max_enrollments:
+        if max_enrollments > 0 and (len(enrolled_titles) + len(ready_batch)) >= max_enrollments:
             break
-        status, detail = check_and_enroll_course(sess, creds, cand)
+        status, detail = verify_candidate_free_unowned(sess, creds, cand)
         if status == "rate_limited":
             wait_s = int(detail) if str(detail).isdigit() else 65
             logger.info(f"⏳ Udemy 429 throttle hit — sleeping {wait_s}s and retrying {cand.slug}...")
             time.sleep(wait_s)
-            status, detail = check_and_enroll_course(sess, creds, cand)
+            status, detail = verify_candidate_free_unowned(sess, creds, cand)
         if status == "auth_expired":
             auth_broken = True
             break
         if status == "rate_limited":
+            continue
+        if status == "ready":
+            ready_batch.append(cand)
+            if len(ready_batch) >= BATCH_SIZE:
+                _flush_batch()
+            if auth_broken:
+                break
             continue
         if cand.course_id:
             _record_course_result(
                 cand.course_id, cand.slug, cand.title, cand.coupon_code, cand.source, status, db_path=db_path
             )
             known_ids.add(cand.course_id)
-        if status == "enrolled":
-            enrolled_titles.append(f"{cand.title} [{cand.source}]")
-            time.sleep(random.uniform(2.5, 4.5))
-        elif status == "already_owned":
+        if status == "already_owned":
             owned_cnt += 1
         elif status == "expired_or_paid":
             expired_cnt += 1
         else:
             failed_cnt += 1
+
+    _flush_batch()
 
     summary = (
         f"Enrolled: {len(enrolled_titles)} | Already Owned: {owned_cnt} | "
@@ -696,11 +777,15 @@ def run_udemy_auto_enroll_sync(
         _update_udemy_status("expired", summary=f"Auth expired mid-run ({summary})", db_path=db_path)
     else:
         _update_udemy_status("active", summary=summary, account_name=user_info, db_path=db_path)
-    prune_udemy_dump(db_path=db_path)
+    prune_info = prune_udemy_dump(db_path=db_path)
 
     if notify_telegram:
         sample_list = "\n".join(f"• {html.escape(t[:65])}" for t in enrolled_titles[:10])
         extra = f"\n<i>...and {len(enrolled_titles) - 10} more</i>" if len(enrolled_titles) > 10 else ""
+        src_counts: dict[str, int] = {}
+        for c in dedup_cands:
+            src_counts[c.source] = src_counts.get(c.source, 0) + 1
+        src_summary = ", ".join(f"{k}:{v}" for k, v in sorted(src_counts.items())) or "None"
         msg = (
             f"🎓 <b>Udemy 24h Auto-Enroller Report</b>\n"
             f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
@@ -708,7 +793,9 @@ def run_udemy_auto_enroll_sync(
             f"✅ <b>New Enrolled:</b> <code>{len(enrolled_titles)}</code>\n"
             f"♻️ <b>Already Owned:</b> <code>{owned_cnt}</code>\n"
             f"⏳ <b>Expired/Paid Skipped:</b> <code>{expired_cnt}</code>\n"
-            f"🔍 <b>Fresh Candidates:</b> <code>{len(dedup_cands)}</code>\n"
+            f"⚠️ <b>Failed:</b> <code>{failed_cnt}</code> | 🔍 <b>Scanned:</b> <code>{len(dedup_cands)}</code>\n"
+            f"🌐 <b>Sources:</b> <code>{html.escape(src_summary)}</code>\n"
+            f"🧹 <b>Auto-Clean:</b> <code>{prune_info['pruned_rows']} old rows</code>\n"
         )
         if sample_list:
             msg += f"\n📚 <b>Newly Added:</b>\n{sample_list}{extra}\n"
