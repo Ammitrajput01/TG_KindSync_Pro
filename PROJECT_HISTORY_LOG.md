@@ -2,6 +2,13 @@
 
 This log permanently documents root causes, architectural patterns, historical bugs, and applied fixes across all systems.
 
+## 📅 Log Entry: Monday, 28 December 2026 | 12:52 AM IST
+
+### 142. Added Human-Like Pacing Gaps, 429 Circuit Breaker & Token Privacy Guards
+* **Applied Security & Pacing Measures**:
+  - `devi/operator/udemy_enroller.py`: Added `1.2–2.6s` jitter between course verification probes, `8.0–15.0s` jitter between 5-course batch checkouts, and a 5-consecutive-`429` circuit breaker so Udemy is never hammered.
+  - `devi/operator/telegram_bot.py`: Auto-deletes incoming `/udemy_cookie` messages in Telegram chat so raw `access_token` never lingers in chat history.
+
 ## 📅 Log Entry: Monday, 28 December 2026 | 12:48 AM IST
 
 ### 141. Added 2-Hop `/go/` Redirect Resolver, 5-Course Batch Cart Checkout & Auto-Pull Timer

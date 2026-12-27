@@ -14622,6 +14622,9 @@ class DeviTelegramBot:
             )
             if cmd == "/udemy_cookie":
                 raw_ck = text.split(None, 1)[1].strip() if len(text.split(None, 1)) > 1 else ""
+                if raw_ck and msg_id:
+                    with suppress(Exception):
+                        await self._delete_message(session, chat_id, msg_id)
                 at, cid, csrf = parse_udemy_cookie_input(raw_ck)
                 if not at:
                     await self._send_message(

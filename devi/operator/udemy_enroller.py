@@ -690,36 +690,45 @@ def run_udemy_auto_enroll_sync(
     owned_cnt = 0
     expired_cnt = 0
     failed_cnt = 0
+    consecutive_throttles = 0
     auth_broken = False
     BATCH_SIZE = 5
+    MAX_CONSECUTIVE_THROTTLES = 5
+    pace_delays = os.getenv("UDEMY_NO_SLEEP", "0") != "1" and "PYTEST_CURRENT_TEST" not in os.environ
 
     def _flush_batch() -> None:
-        nonlocal failed_cnt, auth_broken
+        nonlocal failed_cnt, auth_broken, consecutive_throttles
         if not ready_batch or auth_broken:
             return
         b_status, b_detail = submit_checkout_items(sess, creds, ready_batch)
         if b_status == "rate_limited":
+            consecutive_throttles += 1
             wait_s = int(b_detail) if str(b_detail).isdigit() else 65
             logger.info(f"⏳ Batch checkout 429 — sleeping {wait_s}s and retrying {len(ready_batch)} items...")
-            time.sleep(wait_s)
+            if pace_delays:
+                time.sleep(wait_s)
             b_status, b_detail = submit_checkout_items(sess, creds, ready_batch)
         if b_status == "auth_expired":
             auth_broken = True
             ready_batch.clear()
             return
         if b_status == "enrolled":
+            consecutive_throttles = 0
             for c in ready_batch:
                 if c.course_id:
                     _record_course_result(c.course_id, c.slug, c.title, c.coupon_code, c.source, "enrolled", db_path=db_path)
                     known_ids.add(c.course_id)
                 enrolled_titles.append(f"{c.title} [{c.source}]")
-            time.sleep(random.uniform(3.0, 5.0))
+            if pace_delays:
+                time.sleep(random.uniform(8.0, 15.0))
         else:
             # Fallback to single-item checkout so 1 bad coupon in a batch never blocks the other 4
             for c in ready_batch:
                 s_st, s_det = submit_checkout_items(sess, creds, [c])
                 if s_st == "rate_limited":
-                    time.sleep(int(s_det) if str(s_det).isdigit() else 65)
+                    consecutive_throttles += 1
+                    if pace_delays:
+                        time.sleep(int(s_det) if str(s_det).isdigit() else 65)
                     s_st, s_det = submit_checkout_items(sess, creds, [c])
                 if s_st == "auth_expired":
                     auth_broken = True
@@ -728,26 +737,36 @@ def run_udemy_auto_enroll_sync(
                     _record_course_result(c.course_id, c.slug, c.title, c.coupon_code, c.source, s_st, db_path=db_path)
                     known_ids.add(c.course_id)
                 if s_st == "enrolled":
+                    consecutive_throttles = 0
                     enrolled_titles.append(f"{c.title} [{c.source}]")
-                    time.sleep(random.uniform(2.5, 4.0))
+                    if pace_delays:
+                        time.sleep(random.uniform(4.0, 7.5))
                 else:
                     failed_cnt += 1
         ready_batch.clear()
 
     for cand in dedup_cands:
+        if consecutive_throttles >= MAX_CONSECUTIVE_THROTTLES:
+            logger.warning("🛡️ Circuit breaker triggered after 5 consecutive Udemy 429 throttles — stopping safely.")
+            break
         if max_enrollments > 0 and (len(enrolled_titles) + len(ready_batch)) >= max_enrollments:
             break
+        if pace_delays:
+            time.sleep(random.uniform(1.2, 2.6))
         status, detail = verify_candidate_free_unowned(sess, creds, cand)
         if status == "rate_limited":
+            consecutive_throttles += 1
             wait_s = int(detail) if str(detail).isdigit() else 65
             logger.info(f"⏳ Udemy 429 throttle hit — sleeping {wait_s}s and retrying {cand.slug}...")
-            time.sleep(wait_s)
+            if pace_delays:
+                time.sleep(wait_s)
             status, detail = verify_candidate_free_unowned(sess, creds, cand)
         if status == "auth_expired":
             auth_broken = True
             break
         if status == "rate_limited":
             continue
+        consecutive_throttles = 0
         if status == "ready":
             ready_batch.append(cand)
             if len(ready_batch) >= BATCH_SIZE:
