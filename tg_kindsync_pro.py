@@ -1678,7 +1678,9 @@ class StateManager:
                     logger.error("State sync retry %d/3 error: %s", _retry + 1, e)
                     await asyncio.sleep(1.0 * (_retry + 1))
             if not inserted:
-                logger.error("State sync dropped batch of %d items after 3 retries.", len(batch))
+                logger.error("State sync failed for batch of %d items after 3 retries; evicting from ram_cache to prevent silent loss.", len(batch))
+                for k in batch:
+                    self.ram_cache.pop(k, None)
             for _ in batch:
                 self.write_queue.task_done()
 
@@ -3312,14 +3314,19 @@ class MemoryStreamer:
                             ctrl_p = Path(__file__).resolve().parent / "engine_control.json"
                             if ctrl_p.exists():
                                 with suppress(Exception):
-                                    with open(ctrl_p, "r", encoding="utf-8") as cf:
-                                        if json.load(cf).get("paused", False):
-                                            while not stop_event.is_set():
-                                                await asyncio.sleep(1.0)
-                                                with suppress(Exception):
-                                                    with open(ctrl_p, "r", encoding="utf-8") as cf2:
-                                                        if not json.load(cf2).get("paused", False):
-                                                            break
+                                    st_mt = ctrl_p.stat().st_mtime
+                                    if st_mt != getattr(self, "_ctrl_mtime", None):
+                                        self._ctrl_mtime = st_mt
+                                        with open(ctrl_p, "r", encoding="utf-8") as cf:
+                                            self._ctrl_paused = bool(json.load(cf).get("paused", False))
+                                    if getattr(self, "_ctrl_paused", False):
+                                        while not stop_event.is_set():
+                                            await asyncio.sleep(1.0)
+                                            with suppress(Exception):
+                                                with open(ctrl_p, "r", encoding="utf-8") as cf2:
+                                                    self._ctrl_paused = bool(json.load(cf2).get("paused", False))
+                                                    if not self._ctrl_paused:
+                                                        break
 
                         while len(buffer) >= UP_CHUNK_SIZE:
                             payload = bytes(buffer[:UP_CHUNK_SIZE])

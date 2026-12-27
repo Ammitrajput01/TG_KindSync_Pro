@@ -2,6 +2,14 @@
 
 This log permanently documents root causes, architectural patterns, historical bugs, and applied fixes across all systems.
 
+## 📅 Log Entry: Sunday, 27 December 2026 | 11:32 PM IST
+
+### 136. Phase 2 Reliability & Async I/O Upgrades (`tg_kindsync_pro.py`, `session_vault.py`, `media_downloader.py`)
+* **Applied Upgrades**:
+  1. **StateManager Zero-Drop Guard (`tg_kindsync_pro.py`)**: Evicted failed batch keys from `ram_cache` after 3 SQLite retry failures so messages are never silently skipped on restart; added `mtime` caching for `engine_control.json` in `MemoryStreamer.stream_media()`.
+  2. **Session Lifecycle Hygiene (`devi/operator/session_vault.py`)**: Pruned disconnected clients from `_active_user_clients` and guarded `asyncio.get_running_loop()` in `delete_linked_user_session()`.
+  3. **Async Media Download Cleanup (`devi/operator/media_downloader.py`)**: Removed conflicting duplicate `aria2c` options and offloaded `aiohttp` chunk file writes to `asyncio.to_thread()`.
+
 ## 📅 Log Entry: Sunday, 27 December 2026 | 11:28 PM IST
 
 ### 135. Phase 1 Optimization & Hardening: SQLite WAL, `fast_transfer` WeakKeyCache, Compiled Strip-Words & Dashboard Auth

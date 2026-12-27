@@ -488,16 +488,11 @@ class MediaDownloaderEngine:
                 opts["format"] = "bestvideo[vcodec^=avc1]+bestaudio[acodec^=mp4a]/bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best"
                 opts["merge_output_format"] = "mp4"
 
-            # Optional aria2c multi-connection acceleration (skip when SOCKS5 proxy active since aria2c rejects socks5://)
+            # Use aria2c only when not using a SOCKS5 proxy (aria2c does not support socks5://)
             aria2_bin = shutil.which("aria2c")
             is_socks_proxy = str(opts.get("proxy", "")).lower().startswith("socks")
-            if aria2_bin and not is_socks_proxy and (os.getenv("YTDLP_USE_ARIA2C", "0").strip() == "1" or progress_callback is None):
+            if aria2_bin and not is_socks_proxy:
                 opts["external_downloader"] = aria2_bin
-                opts["external_downloader_args"] = {"aria2c": ["--max-connection-per-server=16", "--split=16", "--min-split-size=1M"]}
-
-            # Use aria2c only when not using a SOCKS5 proxy (aria2c does not support socks5://)
-            if shutil.which("aria2c") and not str(opts.get("proxy") or "").startswith("socks"):
-                opts["external_downloader"] = "aria2c"
                 opts["external_downloader_args"] = {
                     "aria2c": ["--max-connection-per-server=8", "--split=8", "--min-split-size=1M", "--quiet=true"]
                 }
@@ -674,7 +669,7 @@ class MediaDownloaderEngine:
                         with open(target_path, "wb") as f:
                             async for chunk in resp.content.iter_chunked(65536):
                                 if chunk:
-                                    f.write(chunk)
+                                    await asyncio.to_thread(f.write, chunk)
 
             if use_cffi:
                 from curl_cffi.requests import AsyncSession as CffiAsyncSession

@@ -254,10 +254,14 @@ def delete_linked_user_session(user_id: int) -> bool:
     """
     # 1. Disconnect active Telethon client instances for this user
     active_clients = _active_user_clients.pop(user_id, [])
+    try:
+        running_loop = asyncio.get_running_loop()
+    except RuntimeError:
+        running_loop = None
     for c in active_clients:
-        if c.is_connected():
+        if c.is_connected() and running_loop is not None:
             with suppress(Exception):
-                asyncio.create_task(c.disconnect())
+                running_loop.create_task(c.disconnect())
 
     # 2. Stop running jobs for this user gracefully
     running_tasks = _running_user_jobs.pop(user_id, [])
@@ -315,10 +319,10 @@ async def get_user_client(telegram_user_id: int) -> Optional[TelegramClient]:
         c = TelegramClient(StringSession(s_user), API_ID, API_HASH)
         await c.connect()
         if await c.is_user_authorized():
-            # Track active client for lifecycle management
-            if telegram_user_id not in _active_user_clients:
-                _active_user_clients[telegram_user_id] = []
-            _active_user_clients[telegram_user_id].append(c)
+            # Track active client for lifecycle management, pruning disconnected instances
+            existing = [cl for cl in _active_user_clients.get(telegram_user_id, []) if cl.is_connected()]
+            existing.append(c)
+            _active_user_clients[telegram_user_id] = existing
             return c
         await c.disconnect()
         # Mark inactive if revoked in Telegram app
