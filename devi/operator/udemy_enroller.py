@@ -264,6 +264,37 @@ def clear_failed_udemy_history(db_path=DEFAULT_DB_PATH) -> int:
         return int(cur.rowcount or 0)
 
 
+def prune_udemy_dump(max_age_days: int = 30, max_log_bytes: int = 2 * 1024 * 1024, db_path=DEFAULT_DB_PATH) -> dict[str, int]:
+    """
+    Auto dump & log cleaner:
+    - Prunes >30-day-old transient 'expired_or_paid'/'failed'/'skipped' rows (never deletes 'enrolled' or 'already_owned').
+    - Truncates logs/udemy_enroller.log to last 500 lines if it exceeds 2 MB.
+    """
+    ensure_udemy_tables(db_path)
+    pruned_rows = 0
+    with sqlite_session(db_path, timeout=20.0, immediate=True) as conn:
+        cur = conn.execute(
+            "DELETE FROM udemy_enrolled_history "
+            "WHERE status IN ('expired_or_paid', 'failed', 'skipped') "
+            "AND enrolled_at < datetime('now', ?)",
+            (f"-{int(max_age_days)} days",),
+        )
+        conn.commit()
+        pruned_rows = int(cur.rowcount or 0)
+
+    log_rotated = 0
+    try:
+        from pathlib import Path
+        log_p = Path(__file__).resolve().parent.parent.parent / "logs" / "udemy_enroller.log"
+        if log_p.is_file() and log_p.stat().st_size > max_log_bytes:
+            tail_lines = log_p.read_text(encoding="utf-8", errors="ignore").splitlines()[-500:]
+            log_p.write_text("\n".join(tail_lines) + "\n", encoding="utf-8")
+            log_rotated = 1
+    except Exception:
+        pass
+    return {"pruned_rows": pruned_rows, "log_rotated": log_rotated}
+
+
 def get_udemy_stats(db_path=DEFAULT_DB_PATH) -> dict[str, Any]:
     ensure_udemy_tables(db_path)
     creds = load_udemy_credentials(db_path)
@@ -665,6 +696,7 @@ def run_udemy_auto_enroll_sync(
         _update_udemy_status("expired", summary=f"Auth expired mid-run ({summary})", db_path=db_path)
     else:
         _update_udemy_status("active", summary=summary, account_name=user_info, db_path=db_path)
+    prune_udemy_dump(db_path=db_path)
 
     if notify_telegram:
         sample_list = "\n".join(f"• {html.escape(t[:65])}" for t in enrolled_titles[:10])

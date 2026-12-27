@@ -121,3 +121,22 @@ def test_run_udemy_auto_enroll_skips_paid_and_records(tmp_path, monkeypatch):
     assert res["expired"] == 1
     assert get_udemy_stats(db_path=dbp)["total_tracked"] == 1
 
+
+def test_prune_udemy_dump_keeps_enrolled_and_owned(tmp_path):
+    from devi.memory.sqlite_factory import sqlite_session
+    from devi.operator.udemy_enroller import _record_course_result, prune_udemy_dump
+
+    dbp = tmp_path / "udemy_prune.sqlite"
+    _record_course_result(1, "s1", "Enrolled", "C1", "RealDiscount", "enrolled", db_path=dbp)
+    _record_course_result(2, "s2", "Owned", "C2", "RealDiscount", "already_owned", db_path=dbp)
+    _record_course_result(3, "s3", "OldExpired", "C3", "RealDiscount", "expired_or_paid", db_path=dbp)
+    with sqlite_session(dbp, timeout=15.0, immediate=True) as conn:
+        conn.execute("UPDATE udemy_enrolled_history SET enrolled_at = datetime('now', '-45 days')")
+        conn.commit()
+    res = prune_udemy_dump(max_age_days=30, db_path=dbp)
+    assert res["pruned_rows"] == 1
+    st = get_udemy_stats(db_path=dbp)
+    assert st["total_enrolled"] == 1
+    assert st["total_owned"] == 1
+    assert st["total_tracked"] == 2
+

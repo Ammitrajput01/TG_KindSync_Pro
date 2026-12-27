@@ -2,6 +2,11 @@
 
 This log permanently documents root causes, architectural patterns, historical bugs, and applied fixes across all systems.
 
+## 📅 Log Entry: Monday, 28 December 2026 | 12:42 AM IST
+
+### 140. Added Self-Cleaning Auto-Dump & Log Rotator (`prune_udemy_dump`)
+* **Applied Feature**: Added `prune_udemy_dump(max_age_days=30, max_log_bytes=2MB)` to `devi/operator/udemy_enroller.py` (auto-runs after each cycle) — purges >30d transient `expired_or_paid`/`failed`/`skipped` rows while preserving `enrolled`/`already_owned` history forever, and auto-trims `logs/udemy_enroller.log` if >2 MB. Added unit test in `tests/test_udemy_enroller.py`.
+
 ## 📅 Log Entry: Monday, 28 December 2026 | 12:38 AM IST
 
 ### 139. Added Smart 429 Auto-Wait/Retry + 1-Tap `/udemy` Interactive Control Panel
