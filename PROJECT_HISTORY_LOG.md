@@ -2,6 +2,11 @@
 
 This log permanently documents root causes, architectural patterns, historical bugs, and applied fixes across all systems.
 
+## 📅 Log Entry: Monday, 28 December 2026 | 12:58 AM IST
+
+### 143. Added Dedicated `🎓 Udemy Auto-Enroller` Topic in `Kind Doctor HQ` (`-1003942399840`)
+* **Applied Feature**: Wired `_resolve_udemy_hq_topic()` and `_send_telegram_admin_alert()` in `devi/operator/udemy_enroller.py` to stream Start cards (per-source counts), live Batch Enrollment cards, and Deep Completion Reports (duration, source breakdown, auto-clean stats, 24h schedule) into `Kind Doctor HQ` (`-1003942399840`) -> `🎓 Udemy Auto-Enroller`.
+
 ## 📅 Log Entry: Monday, 28 December 2026 | 12:52 AM IST
 
 ### 142. Added Human-Like Pacing Gaps, 429 Circuit Breaker & Token Privacy Guards

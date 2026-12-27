@@ -625,21 +625,80 @@ def check_and_enroll_course(
     return submit_checkout_items(sess, creds, [cand])
 
 
-def _send_telegram_admin_alert(text: str) -> None:
+def _get_bot_token() -> str:
     token = os.getenv("TELEGRAM_BOT_TOKEN") or os.getenv("BOT_TOKEN") or os.getenv("KIND_DOC_BOT_TOKEN") or ""
     if not token:
         try:
             from dotenv import dotenv_values
             vals = dotenv_values(".env")
-            token = vals.get("TELEGRAM_BOT_TOKEN") or vals.get("BOT_TOKEN") or ""
+            token = vals.get("TELEGRAM_BOT_TOKEN") or vals.get("BOT_TOKEN") or vals.get("KIND_DOC_BOT_TOKEN") or ""
         except Exception:
             pass
+    return token.strip()
+
+
+def _resolve_udemy_hq_topic(token: str, hq_chat_id: int) -> Optional[int]:
+    if not token or not hq_chat_id:
+        return None
+    try:
+        with sqlite_session(DEFAULT_DB_PATH, timeout=15.0) as conn:
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS telegram_hq_system_topics ("
+                "topic_key TEXT PRIMARY KEY, chat_id INTEGER NOT NULL, topic_id INTEGER NOT NULL, "
+                "topic_title TEXT DEFAULT '', updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)"
+            )
+            row = conn.execute(
+                "SELECT topic_id FROM telegram_hq_system_topics WHERE topic_key='udemy_auto_enroller' AND chat_id=?",
+                (int(hq_chat_id),),
+            ).fetchone()
+            if row and row[0]:
+                return int(row[0])
+        data = urllib.parse.urlencode(
+            {"chat_id": int(hq_chat_id), "name": "🎓 Udemy Auto-Enroller", "icon_color": 7322096}
+        ).encode("utf-8")
+        req = urllib.request.Request(f"https://api.telegram.org/bot{token}/createForumTopic", data=data)
+        with urllib.request.urlopen(req, timeout=12) as resp:
+            res = json.loads(resp.read().decode("utf-8"))
+        tid = (res.get("result") or {}).get("message_thread_id")
+        if tid:
+            with sqlite_session(DEFAULT_DB_PATH, timeout=15.0, immediate=True) as conn:
+                conn.execute(
+                    "INSERT OR REPLACE INTO telegram_hq_system_topics (topic_key, chat_id, topic_id, topic_title, updated_at) "
+                    "VALUES ('udemy_auto_enroller', ?, ?, '🎓 Udemy Auto-Enroller', CURRENT_TIMESTAMP)",
+                    (int(hq_chat_id), int(tid)),
+                )
+                conn.commit()
+            return int(tid)
+    except Exception as exc:
+        logger.debug(f"Udemy HQ topic resolve note: {exc}")
+    return None
+
+
+def _send_telegram_admin_alert(text: str, dm_admins: bool = True) -> None:
+    token = _get_bot_token()
     if not token:
+        return
+    hq_id = int(os.getenv("ADMIN_HUB_CHAT_ID", "-1003942399840") or -1003942399840)
+    try:
+        tid = _resolve_udemy_hq_topic(token, hq_id)
+        payload = {"chat_id": hq_id, "text": text[:4000], "parse_mode": "HTML", "disable_web_page_preview": "true"}
+        if tid:
+            payload["message_thread_id"] = tid
+        req = urllib.request.Request(
+            f"https://api.telegram.org/bot{token}/sendMessage",
+            data=urllib.parse.urlencode(payload).encode("utf-8"),
+        )
+        with urllib.request.urlopen(req, timeout=12):
+            pass
+    except Exception as exc:
+        logger.debug(f"Telegram HQ alert note: {exc}")
+
+    if not dm_admins:
         return
     for adm in ADMIN_IDS:
         try:
             data = urllib.parse.urlencode(
-                {"chat_id": adm, "text": text, "parse_mode": "HTML", "disable_web_page_preview": "true"}
+                {"chat_id": adm, "text": text[:4000], "parse_mode": "HTML", "disable_web_page_preview": "true"}
             ).encode("utf-8")
             req = urllib.request.Request(f"https://api.telegram.org/bot{token}/sendMessage", data=data)
             with urllib.request.urlopen(req, timeout=12):
@@ -671,6 +730,7 @@ def run_udemy_auto_enroll_sync(
         return {"ok": False, "error": user_info, "enrolled": 0, "owned": 0, "expired": 0}
 
     _update_udemy_status("active", account_name=user_info, db_path=db_path)
+    run_started_t = time.monotonic()
     known_ids = _get_known_course_ids(db_path)
 
     all_cands = scrape_real_discount(sess, pages=4) + scrape_html_coupon_pages(sess)
@@ -684,6 +744,26 @@ def run_udemy_auto_enroll_sync(
             continue
         seen_keys.add(k)
         dedup_cands.append(c)
+
+    raw_src_counts: dict[str, int] = {}
+    for c in all_cands:
+        raw_src_counts[c.source] = raw_src_counts.get(c.source, 0) + 1
+    fresh_src_counts: dict[str, int] = {}
+    for c in dedup_cands:
+        fresh_src_counts[c.source] = fresh_src_counts.get(c.source, 0) + 1
+
+    if notify_telegram:
+        raw_src_str = ", ".join(f"{k}:{v}" for k, v in sorted(raw_src_counts.items())) or "None"
+        fresh_src_str = ", ".join(f"{k}:{v}" for k, v in sorted(fresh_src_counts.items())) or "None"
+        _send_telegram_admin_alert(
+            f"🚀 <b>Udemy 24h Auto-Enroller Run Started</b>\n"
+            f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"👤 <b>Account:</b> <code>{html.escape(user_info)}</code>\n"
+            f"🌐 <b>Total Scraped:</b> <code>{len(all_cands)}</code> ({html.escape(raw_src_str)})\n"
+            f"🆕 <b>Fresh (Unseen) Candidates:</b> <code>{len(dedup_cands)}</code> ({html.escape(fresh_src_str)})\n"
+            f"🛡️ <b>Pacing:</b> <code>1.2-2.6s probe | 8-15s batch | 5-item cart</code>",
+            dm_admins=False,
+        )
 
     enrolled_titles: list[str] = []
     ready_batch: list[CouponCandidate] = []
@@ -714,11 +794,18 @@ def run_udemy_auto_enroll_sync(
             return
         if b_status == "enrolled":
             consecutive_throttles = 0
+            batch_lines = []
             for c in ready_batch:
                 if c.course_id:
                     _record_course_result(c.course_id, c.slug, c.title, c.coupon_code, c.source, "enrolled", db_path=db_path)
                     known_ids.add(c.course_id)
                 enrolled_titles.append(f"{c.title} [{c.source}]")
+                batch_lines.append(f"• <b>{html.escape(c.title[:60])}</b> [<code>{html.escape(c.source)}</code>]")
+            if notify_telegram and batch_lines:
+                _send_telegram_admin_alert(
+                    f"✅ <b>Enrolled Batch (+{len(batch_lines)} | Total: {len(enrolled_titles)})</b>\n" + "\n".join(batch_lines),
+                    dm_admins=False,
+                )
             if pace_delays:
                 time.sleep(random.uniform(8.0, 15.0))
         else:
@@ -799,22 +886,25 @@ def run_udemy_auto_enroll_sync(
     prune_info = prune_udemy_dump(db_path=db_path)
 
     if notify_telegram:
-        sample_list = "\n".join(f"• {html.escape(t[:65])}" for t in enrolled_titles[:10])
-        extra = f"\n<i>...and {len(enrolled_titles) - 10} more</i>" if len(enrolled_titles) > 10 else ""
+        elapsed_s = int(time.monotonic() - run_started_t)
+        dur_str = f"{elapsed_s // 60}m {elapsed_s % 60}s" if elapsed_s >= 60 else f"{elapsed_s}s"
+        sample_list = "\n".join(f"• {html.escape(t[:65])}" for t in enrolled_titles[:15])
+        extra = f"\n<i>...and {len(enrolled_titles) - 15} more</i>" if len(enrolled_titles) > 15 else ""
         src_counts: dict[str, int] = {}
         for c in dedup_cands:
             src_counts[c.source] = src_counts.get(c.source, 0) + 1
         src_summary = ", ".join(f"{k}:{v}" for k, v in sorted(src_counts.items())) or "None"
         msg = (
-            f"🎓 <b>Udemy 24h Auto-Enroller Report</b>\n"
+            f"🎓 <b>Udemy 24h Auto-Enroller Deep Report</b>\n"
             f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
-            f"👤 <b>Account:</b> <code>{html.escape(user_info)}</code>\n"
+            f"👤 <b>Account:</b> <code>{html.escape(user_info)}</code> | ⏱️ <b>Duration:</b> <code>{dur_str}</code>\n"
             f"✅ <b>New Enrolled:</b> <code>{len(enrolled_titles)}</code>\n"
             f"♻️ <b>Already Owned:</b> <code>{owned_cnt}</code>\n"
             f"⏳ <b>Expired/Paid Skipped:</b> <code>{expired_cnt}</code>\n"
             f"⚠️ <b>Failed:</b> <code>{failed_cnt}</code> | 🔍 <b>Scanned:</b> <code>{len(dedup_cands)}</code>\n"
             f"🌐 <b>Sources:</b> <code>{html.escape(src_summary)}</code>\n"
-            f"🧹 <b>Auto-Clean:</b> <code>{prune_info['pruned_rows']} old rows</code>\n"
+            f"🧹 <b>Auto-Clean:</b> <code>{prune_info['pruned_rows']} old rows | log_rot={prune_info['log_rotated']}</code>\n"
+            f"⏰ <b>Next Auto-Run:</b> <code>In 24 Hours</code>\n"
         )
         if sample_list:
             msg += f"\n📚 <b>Newly Added:</b>\n{sample_list}{extra}\n"
