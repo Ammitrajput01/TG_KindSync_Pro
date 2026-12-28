@@ -2,6 +2,11 @@
 
 This log permanently documents root causes, architectural patterns, historical bugs, and applied fixes across all systems.
 
+## 📅 Log Entry: Monday, 28 December 2026 | 10:36 PM IST
+
+### 147. Changed Udemy Auto-Enroller Cadence from 24h to Every 8 Hours
+* **Applied Update**: Updated Oracle VPS `/etc/systemd/system/tg-udemy-enroller.timer` (`OnUnitActiveSec=8h`) and aligned all `8h` schedule/UI labels in `devi/operator/udemy_enroller.py` and `devi/operator/telegram_bot.py`.
+
 ## 📅 Log Entry: Monday, 28 December 2026 | 01:18 AM IST
 
 ### 146. Scaled Udemy Coupon Scraper to 20-Page RealDiscount + Parallel Multi-Page HTML Sources

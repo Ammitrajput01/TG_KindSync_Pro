@@ -823,7 +823,7 @@ def run_udemy_auto_enroll_sync(
         raw_src_str = ", ".join(f"{k}:{v}" for k, v in sorted(raw_src_counts.items())) or "None"
         fresh_src_str = ", ".join(f"{k}:{v}" for k, v in sorted(fresh_src_counts.items())) or "None"
         _send_telegram_admin_alert(
-            f"🚀 <b>Udemy 24h Auto-Enroller Run Started</b>\n"
+            f"🚀 <b>Udemy 8h Auto-Enroller Run Started</b>\n"
             f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
             f"👤 <b>Account:</b> <code>{html.escape(user_info)}</code>\n"
             f"🌐 <b>Total Scraped:</b> <code>{len(all_cands)}</code> ({html.escape(raw_src_str)})\n"
@@ -962,7 +962,7 @@ def run_udemy_auto_enroll_sync(
             src_counts[c.source] = src_counts.get(c.source, 0) + 1
         src_summary = ", ".join(f"{k}:{v}" for k, v in sorted(src_counts.items())) or "None"
         msg = (
-            f"🎓 <b>Udemy 24h Auto-Enroller Deep Report</b>\n"
+            f"🎓 <b>Udemy 8h Auto-Enroller Deep Report</b>\n"
             f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
             f"👤 <b>Account:</b> <code>{html.escape(user_info)}</code> | ⏱️ <b>Duration:</b> <code>{dur_str}</code>\n"
             f"✅ <b>New Enrolled:</b> <code>{len(enrolled_titles)}</code>\n"
@@ -971,7 +971,7 @@ def run_udemy_auto_enroll_sync(
             f"⚠️ <b>Failed:</b> <code>{failed_cnt}</code> | 🔍 <b>Scanned:</b> <code>{len(dedup_cands)}</code>\n"
             f"🌐 <b>Sources:</b> <code>{html.escape(src_summary)}</code>\n"
             f"🧹 <b>Auto-Clean:</b> <code>{prune_info['pruned_rows']} old rows | log_rot={prune_info['log_rotated']}</code>\n"
-            f"⏰ <b>Next Auto-Run:</b> <code>In 24 Hours</code>\n"
+            f"⏰ <b>Next Auto-Run:</b> <code>In 8 Hours</code>\n"
         )
         if sample_list:
             msg += f"\n📚 <b>Newly Added:</b>\n{sample_list}{extra}\n"
@@ -1000,7 +1000,7 @@ if __name__ == "__main__":
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
     parser = argparse.ArgumentParser(description="Kind Doctor Udemy Auto-Enroller")
-    parser.add_argument("--run", action="store_true", help="Run full 24h coupon scrape & enrollment")
+    parser.add_argument("--run", action="store_true", help="Run full 8h coupon scrape & enrollment")
     parser.add_argument("--status", action="store_true", help="Print current Udemy status")
     parser.add_argument("--max", type=int, default=int(os.getenv("UDEMY_MAX_PER_RUN", "25")), help="Max enrollments per run (0=unlimited)")
     parser.add_argument("--no-notify", action="store_true", help="Suppress Telegram alert")

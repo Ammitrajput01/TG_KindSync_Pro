@@ -4991,11 +4991,11 @@ class DeviTelegramBot:
             src_lines.append(f"  • <b>{html.escape(s_name)}:</b> ✅{e_c} | ♻️{o_c} | ⏳{x_c} | ⚠️{f_c}")
         src_block = "\n".join(src_lines) if src_lines else "  <i>No source history yet.</i>"
         panel = (
-            f"🎓 <b>Udemy 24h Auto-Enroller Command Center</b>\n"
+            f"🎓 <b>Udemy 8h Auto-Enroller Command Center</b>\n"
             f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
             f"👤 <b>Account:</b> <code>{html.escape(st.get('account_name') or 'Not Linked')}</code>\n"
             f"🔐 <b>Session:</b> <code>{html.escape(st.get('status', 'missing'))}</code> | "
-            f"⏰ <b>24h Timer:</b> <code>{'ACTIVE 🟢' if timer_on else 'PAUSED ⏸️'}</code>\n"
+            f"⏰ <b>8h Timer:</b> <code>{'ACTIVE 🟢' if timer_on else 'PAUSED ⏸️'}</code>\n"
             f"✅ <b>Total Enrolled:</b> <code>{st.get('total_enrolled', 0)}</code> | "
             f"♻️ <b>Owned:</b> <code>{st.get('total_owned', 0)}</code>\n"
             f"⏳ <b>Expired/Paid:</b> <code>{st.get('total_expired', 0)}</code> | "
@@ -5011,7 +5011,7 @@ class DeviTelegramBot:
                 ],
                 [
                     {"text": "📚 Recent Enrolled", "callback_data": "udemy:recent"},
-                    {"text": "⏸️ Pause 24h" if timer_on else "▶️ Resume 24h", "callback_data": "udemy:toggle_timer"},
+                    {"text": "⏸️ Pause 8h" if timer_on else "▶️ Resume 8h", "callback_data": "udemy:toggle_timer"},
                 ],
                 [
                     {"text": "🔑 Cookie Guide", "callback_data": "udemy:cookie_help"},
@@ -5237,7 +5237,7 @@ class DeviTelegramBot:
                 cmd_act = "disable" if is_on else "enable"
                 await asyncio.to_thread(subprocess.run, ["sudo", "systemctl", cmd_act, "--now", "tg-udemy-enroller.timer"], capture_output=True, text=True)
                 await session.post(f"https://api.telegram.org/bot{self.token}/answerCallbackQuery", json={
-                    "callback_query_id": cb_id, "text": f"24h Timer {'Paused ⏸️' if is_on else 'Resumed ▶️'}"
+                    "callback_query_id": cb_id, "text": f"8h Timer {'Paused ⏸️' if is_on else 'Resumed ▶️'}"
                 })
                 await self._render_udemy_panel(session, chat_id, thread_id=thread_id, edit_msg_id=msg_id)
             elif action == "cookie_help":
@@ -14648,7 +14648,7 @@ class DeviTelegramBot:
                 await self._send_message(
                     session, chat_id,
                     f"✅ <b>Udemy Session Linked!</b>\n👤 Account: <code>{html.escape(info_sess)}</code>\n"
-                    "⏰ Auto-enroller har 24h par chalega. Control panel ke liye <code>/udemy</code> bhejein.",
+                    "⏰ Auto-enroller har 8h par chalega. Control panel ke liye <code>/udemy</code> bhejein.",
                     message_thread_id=thread_id, parse_mode="HTML"
                 )
             elif cmd in ("/udemy", "/udemy_status"):
