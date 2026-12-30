@@ -2,6 +2,14 @@
 
 This log permanently documents root causes, architectural patterns, historical bugs, and applied fixes across all systems.
 
+## 📅 Log Entry: Wednesday, 30 December 2026 | 09:56 PM IST
+
+### 161. Added 6h Free Games Radar (`Epic PC & Android + Steam`) with `/freegames` Command
+* **Applied Feature**:
+  - `devi/operator/game_radar.py`: Polls Epic Games `freeGamesPromotions` + GamerPower giveaways (`Steam`, `Epic`, `Android`, `PC`), deduplicates in SQLite `game_freebies_history`, and sends HTML alerts with 1-click `[🎁 Claim Free Game Now]` buttons to `Kind Doctor HQ` (`🎮 Free Games Radar (PC & Android)`) + Admin DMs.
+  - `devi/operator/telegram_bot.py`: Added `/freegames` admin command.
+  - `tests/test_game_radar.py`: Added unit tests for Epic parsing and SQLite deduplication.
+
 ## 📅 Log Entry: Wednesday, 30 December 2026 | 09:31 PM IST
 
 ### 160. Applied Samsung Galaxy S24 Ultra Fingerprint Across `/connect`, `deleted_radar` & `session_vault`

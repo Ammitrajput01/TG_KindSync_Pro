@@ -171,7 +171,7 @@ PUBLIC_ALLOWED_COMMANDS = (
     "/userinfo", "/whois", "/botinfo", "/about",
     "/engine", "/status", "/polyglot", "/accelerator", "/backup", "/clean", "/cleanbot", "/sangmata",
     "/vps", "/vpsstatus", "/live", "/vpslive", "/vpsflush", "/flushvps",
-    "/udemy", "/udemy_cookie", "/udemy_run", "/udemy_status",
+    "/udemy", "/udemy_cookie", "/udemy_run", "/udemy_status", "/freegames",
     "/phone", "/email", "/phonelookup", "/emaillookup",
     "/calc", "/dose", "/formula", "/score",
     "/bmi", "/bsa", "/gfr", "/pedia", "/burns", "/uop", "/edd", "/psm",
@@ -14681,6 +14681,23 @@ class DeviTelegramBot:
                 async def _bg_udemy():
                     await run_udemy_auto_enroll_async(max_enrollments=0, notify_telegram=True)
                 self.create_tracked_task(_bg_udemy())
+            elif cmd == "/freegames":
+                await self._send_message(
+                    session, chat_id,
+                    "🎮 <b>Free Games Radar Started!</b> Epic (PC &amp; Android) + Steam giveaways scan ho rahe hain...",
+                    message_thread_id=thread_id, parse_mode="HTML"
+                )
+                async def _bg_games():
+                    from devi.operator.game_radar import run_game_radar_async
+                    res = await run_game_radar_async(notify_telegram=True)
+                    await self._send_message(
+                        session, chat_id,
+                        f"🎮 <b>Free Games Scan Complete!</b>\n"
+                        f"• Discovered: <code>{res.get('discovered', 0)}</code>\n"
+                        f"• New Alerts Sent: <code>{res.get('new_alerts', 0)}</code>",
+                        message_thread_id=thread_id, parse_mode="HTML"
+                    )
+                self.create_tracked_task(_bg_games())
 
         elif cmd in ("/kill", "/kill_all", "/killall", "/unlock_db"):
             if not self.is_admin(admin_id):
