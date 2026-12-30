@@ -316,7 +316,16 @@ async def get_user_client(telegram_user_id: int) -> Optional[TelegramClient]:
         return None
 
     try:
-        c = TelegramClient(StringSession(s_user), API_ID, API_HASH)
+        c = TelegramClient(
+            StringSession(s_user),
+            API_ID,
+            API_HASH,
+            device_model="Samsung Galaxy S24 Ultra",
+            system_version="Android 14",
+            app_version="10.9.2",
+            lang_code="en",
+            system_lang_code="en-US",
+        )
         await c.connect()
         if await c.is_user_authorized():
             # Track active client for lifecycle management, pruning disconnected instances

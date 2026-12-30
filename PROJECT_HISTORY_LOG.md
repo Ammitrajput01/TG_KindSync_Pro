@@ -2,6 +2,12 @@
 
 This log permanently documents root causes, architectural patterns, historical bugs, and applied fixes across all systems.
 
+## 📅 Log Entry: Wednesday, 30 December 2026 | 09:31 PM IST
+
+### 160. Applied Samsung Galaxy S24 Ultra Fingerprint Across `/connect`, `deleted_radar` & `session_vault`
+* **Forensic Root Cause**: `/connect` in `devi/operator/telegram_bot.py`, `start_linked_radar_watchers()` in `devi/operator/deleted_radar.py`, and `get_user_client()` in `devi/operator/session_vault.py` initialized `TelegramClient` without `device_model`/`system_version`/`app_version`, causing Telegram to display `KindDoctor, 1.45.0, aarch64, Desktop, 7.0.0` instead of the Samsung Galaxy S24 Ultra Android fingerprint.
+* **Applied Fix**: Added `device_model="Samsung Galaxy S24 Ultra"`, `system_version="Android 14"`, `app_version="10.9.2"`, `lang_code="en"`, `system_lang_code="en-US"` to all three client initializations.
+
 ## 📅 Log Entry: Wednesday, 30 December 2026 | 09:20 PM IST
 
 ### 159. Added Multi-Account Deleted Radar Support (Up to 3+ Linked & Secondary Accounts)

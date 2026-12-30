@@ -327,7 +327,16 @@ async def start_linked_radar_watchers(
             if not s_dec:
                 continue
             try:
-                c = TelegramClient(StringSession(s_dec), int(api_id), api_hash)
+                c = TelegramClient(
+                    StringSession(s_dec),
+                    int(api_id),
+                    api_hash,
+                    device_model="Samsung Galaxy S24 Ultra",
+                    system_version="Android 14",
+                    app_version="10.9.2",
+                    lang_code="en",
+                    system_lang_code="en-US",
+                )
                 await c.connect()
                 if await c.is_user_authorized():
                     me = await c.get_me()
@@ -354,7 +363,16 @@ async def start_linked_radar_watchers(
         if not s_file.is_file() or s_file.stat().st_size == 0:
             continue
         try:
-            c = TelegramClient(str(base_dir / s_name), int(api_id), api_hash)
+            c = TelegramClient(
+                str(base_dir / s_name),
+                int(api_id),
+                api_hash,
+                device_model="Samsung Galaxy S24 Ultra",
+                system_version="Android 14",
+                app_version="10.9.2",
+                lang_code="en",
+                system_lang_code="en-US",
+            )
             await c.connect()
             if await c.is_user_authorized():
                 me = await c.get_me()

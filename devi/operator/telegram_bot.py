@@ -6651,7 +6651,16 @@ class DeviTelegramBot:
                     FloodWaitError
                 )
 
-                client = TelegramClient(StringSession(), API_ID, API_HASH)
+                client = TelegramClient(
+                    StringSession(),
+                    API_ID,
+                    API_HASH,
+                    device_model="Samsung Galaxy S24 Ultra",
+                    system_version="Android 14",
+                    app_version="10.9.2",
+                    lang_code="en",
+                    system_lang_code="en-US",
+                )
                 await client.connect()
                 send_code = await client.send_code_request(phone)
 
