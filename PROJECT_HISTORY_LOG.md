@@ -2,6 +2,14 @@
 
 This log permanently documents root causes, architectural patterns, historical bugs, and applied fixes across all systems.
 
+## 📅 Log Entry: Wednesday, 30 December 2026 | 09:20 PM IST
+
+### 159. Added Multi-Account Deleted Radar Support (Up to 3+ Linked & Secondary Accounts)
+* **Applied Upgrades**:
+  - `devi/operator/deleted_radar.py`: Added `account_label` tagging on relayed deleted-message cards, `_is_duplicate_relay()` cross-account deduplication, and `start_linked_radar_watchers()` to attach Deleted Radar across all active `telegram_linked_sessions` + secondary `.session` files (`session_account_9403`, `session_account2`, `session_account3`).
+  - `devi/operator/telegram_bot.py`: Launched `start_linked_radar_watchers()` on bot startup.
+  - `tests/test_deleted_radar_and_cache_sweeper.py`: Added `test_cross_account_delete_dedup`.
+
 ## 📅 Log Entry: Wednesday, 30 December 2026 | 09:08 PM IST
 
 ### 158. Fixed Good Morning / Good Night Digest Accuracy (`Today Delivered`, `Active Topic`, `Queue ETA`) & Added Full System/AI/Services Telemetry

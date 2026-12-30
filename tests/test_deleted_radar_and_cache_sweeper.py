@@ -105,3 +105,11 @@ def test_bot_security_delete_hq_relay(monkeypatch):
     assert "9876543210" in sent_calls[0][2]
     assert "Phone Number / Contact Leak" in sent_calls[0][2]
 
+
+def test_cross_account_delete_dedup():
+    from devi.operator.deleted_radar import _is_duplicate_relay
+
+    assert _is_duplicate_relay(-100999888, 4242, ttl_sec=5.0) is False
+    assert _is_duplicate_relay(-100999888, 4242, ttl_sec=5.0) is True
+    assert _is_duplicate_relay(-100999888, 4243, ttl_sec=5.0) is False
+

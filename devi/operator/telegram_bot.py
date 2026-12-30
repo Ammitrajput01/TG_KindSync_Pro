@@ -2512,6 +2512,12 @@ class DeviTelegramBot:
             self.create_tracked_task(self._periodic_daily_joins_loop(session))
             # Auto-resume any interrupted /clone jobs from SQLite last_msg_id
             self.create_tracked_task(self._auto_resume_interrupted_clones(session))
+            # Multi-account Deleted Radar watchers (secondary .session + telegram_linked_sessions)
+            try:
+                from devi.operator.deleted_radar import start_linked_radar_watchers
+                self.create_tracked_task(start_linked_radar_watchers(API_ID, API_HASH, self.token))
+            except Exception:
+                pass
 
             while self.is_running:
                 try:

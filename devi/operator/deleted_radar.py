@@ -2,17 +2,19 @@
 
 from __future__ import annotations
 
+import asyncio
 import html
 import logging
 import sqlite3
 import time
 from collections.abc import Iterable
 from contextlib import suppress
+from pathlib import Path
 
 import aiohttp
 from telethon import events
 
-from devi.memory.sqlite_factory import connect_sqlite as get_db_conn
+from devi.memory.sqlite_factory import DEFAULT_DB_PATH, connect_sqlite as get_db_conn
 
 logger = logging.getLogger("DEVI.DeletedRadar")
 
@@ -180,11 +182,30 @@ def format_deleted_topic_meta(chat_id: int, chat_title: str) -> tuple[str, str]:
     return key, title
 
 
+_RECENT_RELAYED_DELETES: dict[tuple[int, int], float] = {}
+
+
+def _is_duplicate_relay(chat_id: int, msg_id: int, ttl_sec: float = 10.0) -> bool:
+    """Prevent duplicate Telegram alerts when 2+ linked accounts observe the same group delete."""
+    now = time.monotonic()
+    if len(_RECENT_RELAYED_DELETES) > 500:
+        stale = [k for k, ts in _RECENT_RELAYED_DELETES.items() if now - ts > ttl_sec]
+        for k in stale:
+            _RECENT_RELAYED_DELETES.pop(k, None)
+    key = (int(chat_id), int(msg_id))
+    prev = _RECENT_RELAYED_DELETES.get(key)
+    if prev is not None and (now - prev) < ttl_sec:
+        return True
+    _RECENT_RELAYED_DELETES[key] = now
+    return False
+
+
 def attach_deleted_radar(
     client,
     bot_token: str,
     hq_chat_id: int = DEFAULT_HQ_CHAT_ID,
     admin_ids: tuple[int, ...] = DEFAULT_ADMIN_IDS,
+    account_label: str = "",
 ) -> None:
     """Attach non-blocking NewMessage cache + MessageDeleted relay to a Telethon client."""
     if not client or not bot_token:
@@ -230,6 +251,8 @@ def attach_deleted_radar(
                 topic_cache: dict[int, int | None] = {}
                 for rec in records:
                     rec_cid = int(rec["chat_id"])
+                    if _is_duplicate_relay(rec_cid, int(rec["msg_id"])):
+                        continue
                     if rec_cid not in topic_cache:
                         t_key, t_title = format_deleted_topic_meta(rec_cid, rec["chat_title"])
                         topic_cache[rec_cid] = await resolve_hq_topic(
@@ -237,9 +260,11 @@ def attach_deleted_radar(
                         )
                     topic_id = topic_cache[rec_cid]
                     body = html.escape((rec.get("text") or "[Media / No Text]")[:900])
+                    acct_row = f"👁️ <b>Account:</b> <code>{html.escape(account_label)}</code>\n" if account_label else ""
                     alert = (
                         f"🗑️ <b>Deleted Message Captured</b>\n"
                         f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+                        f"{acct_row}"
                         f"🏛️ <b>Chat:</b> <code>{html.escape(str(rec['chat_title']))}</code> (<code>{rec['chat_id']}</code>)\n"
                         f"👤 <b>Sender:</b> <code>{html.escape(str(rec['sender_name']))}</code> (<code>{rec.get('sender_id')}</code>)\n"
                         f"📦 <b>Type:</b> <code>{rec.get('media_type') or 'text'}</code> | 🆔 <code>{rec['msg_id']}</code>\n"
@@ -272,3 +297,80 @@ def attach_deleted_radar(
                             )
         except (aiohttp.ClientError, sqlite3.Error, OSError, TimeoutError, ValueError) as exc:
             logger.debug(f"Deleted radar relay note: {exc}")
+
+
+async def start_linked_radar_watchers(
+    api_id: int,
+    api_hash: str,
+    bot_token: str,
+    hq_chat_id: int = DEFAULT_HQ_CHAT_ID,
+    db_path: Path = DEFAULT_DB_PATH,
+) -> None:
+    """Attach Deleted Radar to all linked Telegram accounts (telegram_linked_sessions + secondary .session files)."""
+    if not api_id or not api_hash or not bot_token:
+        return
+    try:
+        from telethon import TelegramClient
+        from telethon.sessions import StringSession
+    except ImportError:
+        return
+
+    clients: list = []
+    seen_uids: set[int] = set()
+
+    # 1. Linked StringSessions from SQLite (added via Bot OTP login)
+    linked_rows: list[tuple[str, str, str]] = []
+    try:
+        with get_db_conn(db_path) as conn:
+            linked_rows = conn.execute(
+                "SELECT session_string, COALESCE(username, ''), COALESCE(account_name, '') "
+                "FROM telegram_linked_sessions WHERE is_active = 1 AND session_string != ''"
+            ).fetchall()
+    except sqlite3.Error:
+        pass
+
+    for s_str, uname, aname in linked_rows[:5]:
+        try:
+            c = TelegramClient(StringSession(s_str), int(api_id), api_hash)
+            await c.connect()
+            if await c.is_user_authorized():
+                me = await c.get_me()
+                uid = int(getattr(me, "id", 0) or 0)
+                if uid and uid not in seen_uids:
+                    seen_uids.add(uid)
+                    lbl = f"@{uname}" if uname else (aname or str(uid))
+                    attach_deleted_radar(c, bot_token, hq_chat_id=hq_chat_id, account_label=lbl)
+                    clients.append(c)
+                    logger.info(f"👁️ Multi-Account Deleted Radar attached to linked account: {lbl}")
+                    continue
+            await c.disconnect()
+        except Exception as exc:
+            logger.debug(f"Linked radar watcher skip: {exc}")
+
+    # 2. Secondary local .session files (never touch primary session_forwarder.session)
+    base_dir = Path(__file__).resolve().parent.parent.parent
+    for s_name in ("session_account_9403", "session_account2", "session_account3"):
+        s_file = base_dir / f"{s_name}.session"
+        if not s_file.is_file() or s_file.stat().st_size == 0:
+            continue
+        try:
+            c = TelegramClient(str(base_dir / s_name), int(api_id), api_hash)
+            await c.connect()
+            if await c.is_user_authorized():
+                me = await c.get_me()
+                uid = int(getattr(me, "id", 0) or 0)
+                if uid and uid not in seen_uids:
+                    seen_uids.add(uid)
+                    u_n = getattr(me, "username", None)
+                    f_n = getattr(me, "first_name", "") or s_name
+                    lbl = f"@{u_n}" if u_n else f_n
+                    attach_deleted_radar(c, bot_token, hq_chat_id=hq_chat_id, account_label=lbl)
+                    clients.append(c)
+                    logger.info(f"👁️ Multi-Account Deleted Radar attached to session: {lbl}")
+                    continue
+            await c.disconnect()
+        except Exception as exc:
+            logger.debug(f"Session radar watcher skip ({s_name}): {exc}")
+
+    if clients:
+        await asyncio.gather(*(c.run_until_disconnected() for c in clients), return_exceptions=True)
