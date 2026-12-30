@@ -2,6 +2,12 @@
 
 This log permanently documents root causes, architectural patterns, historical bugs, and applied fixes across all systems.
 
+## 📅 Log Entry: Wednesday, 30 December 2026 | 09:08 PM IST
+
+### 158. Fixed Good Morning / Good Night Digest Accuracy (`Today Delivered`, `Active Topic`, `Queue ETA`) & Added Full System/AI/Services Telemetry
+* **Forensic Root Cause**: `collect_briefing_telemetry()` in `devi/sentinel/telemetry_bridge.py` overwrote `eta_str` with `active_file_eta` (causing `10.20 GB` queue ETA to show `1m 5s`), left `active_topic` as `N/A` during DLQ/forwarder runs, showed `0 items` when `files_completed` was non-zero, and omitted `systemd` services, DLQ count, Deleted Radar cache, and AI Quota summary.
+* **Applied Fix**: Separated `file_eta_str` vs `eta_str`, populated `active_topic`/`active_file`/`today_files` from `engine_telemetry.json`, and added `services_line`, `dlq_pending`, `radar_cached`, and `quota_line` to `devi/sentinel/telemetry_bridge.py` and `devi/sentinel/ai_advisor.py`.
+
 ## 📅 Log Entry: Wednesday, 30 December 2026 | 08:55 PM IST
 
 ### 157. Fixed Stale Antigravity Quota Radar & Enriched Sentinel System/Udemy/Swap Briefings

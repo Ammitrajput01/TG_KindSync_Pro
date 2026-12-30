@@ -147,6 +147,12 @@ def collect_briefing_telemetry(db_path: Path = DB_FILE) -> Dict[str, Any]:
         "disk_str": "N/A",
         "cpu_str": "N/A",
         "udemy_line": "N/A",
+        "active_file": "Idle",
+        "file_eta_str": "N/A",
+        "services_line": "N/A",
+        "radar_cached": 0,
+        "dlq_pending": 0,
+        "quota_line": "Not synced",
     }
 
     # 1. Live engine_telemetry.json (with 30s freshness check)
@@ -161,7 +167,16 @@ def collect_briefing_telemetry(db_path: Path = DB_FILE) -> Dict[str, Any]:
                 result["current_speed_mb"] = float(t_data.get("current_speed_mb", 0.0) or 0.0)
                 result["peak_speed_mb"] = float(t_data.get("peak_speed_mb", 0.0) or 0.0)
                 result["pending_files"] = int(t_data.get("files_remaining", 0) or 0)
-                result["eta_str"] = str(t_data.get("active_file_eta") or "N/A")
+                result["file_eta_str"] = str(t_data.get("active_file_eta") or "N/A")
+                if t_data.get("active_file_name"):
+                    result["active_file"] = f"{t_data.get('active_file_name')} ({t_data.get('active_file_progress', 0)}%)"
+                if t_data.get("tgt_info") or t_data.get("src_info"):
+                    result["active_topic"] = str(t_data.get("tgt_info") or t_data.get("src_info"))
+                elif t_data.get("active_file_name"):
+                    result["active_topic"] = str(t_data.get("active_file_name"))
+                _sess_done = int(t_data.get("files_completed") or t_data.get("messages_forwarded") or 0)
+                if _sess_done > result["today_files"]:
+                    result["today_files"] = _sess_done
                 b_up = float(t_data.get("bytes_uploaded", 0) or 0)
                 if b_up > 0:
                     result["today_gb"] = round(b_up / (1024 ** 3), 2)
@@ -196,6 +211,8 @@ def collect_briefing_telemetry(db_path: Path = DB_FILE) -> Dict[str, Any]:
                 tot_m, cl_m = int(row[1] or 0), int(row[2] or 0)
                 if tot_m > cl_m and result["pending_files"] == 0:
                     result["pending_files"] = tot_m - cl_m
+            with suppress(Exception):
+                result["radar_cached"] = int(conn.execute("SELECT COUNT(*) FROM deleted_radar_cache").fetchone()[0] or 0)
             conn.close()
         except Exception:
             pass
@@ -230,6 +247,24 @@ def collect_briefing_telemetry(db_path: Path = DB_FILE) -> Dict[str, Any]:
         result["udemy_line"] = f"✅ {ust.get('total_enrolled', 0)} enrolled | ♻️ {ust.get('total_owned', 0)} owned | 📦 {ust.get('total_tracked', 0)} tracked"
     except Exception:
         pass
+    with suppress(Exception):
+        dlq_p = Path("logs") / "dead_letter.jsonl"
+        if dlq_p.exists():
+            result["dlq_pending"] = sum(1 for ln in dlq_p.read_text(encoding="utf-8", errors="ignore").splitlines() if ln.strip())
+    if os.name != "nt":
+        with suppress(Exception):
+            import subprocess
+            svcs = []
+            for sn, lbl in (("tg-kinddoc-bot", "Bot"), ("tg-sentinel", "Sentinel"), ("tg-warp-proxy", "WARP"), ("tg-udemy-enroller.timer", "Udemy8h")):
+                r_s = subprocess.run(["systemctl", "is-active", sn], capture_output=True, text=True, timeout=2)
+                svcs.append(f"{lbl}:{'🟢' if (r_s.stdout or '').strip() == 'active' else '🔴'}")
+            result["services_line"] = " | ".join(svcs)
+    with suppress(Exception):
+        for qp in (Path.home() / ".gemini" / "config" / "recon" / "quota_state.json", Path("logs") / "quota_state.json"):
+            if qp.exists():
+                ag = json.loads(qp.read_text(encoding="utf-8")).get("antigravity", {})
+                result["quota_line"] = f"5h: {ag.get('prompts_5h', 0)} turns | 7d: {ag.get('prompts_7d', 0)} turns"
+                break
     try:
         du = shutil.disk_usage(os.path.abspath(os.sep))
         result["disk_str"] = f"{du.used/(1024**3):.1f}/{du.total/(1024**3):.0f} GB ({round(du.used/max(1,du.total)*100)}%)"
