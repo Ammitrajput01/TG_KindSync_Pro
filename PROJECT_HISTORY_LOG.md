@@ -2,6 +2,12 @@
 
 This log permanently documents root causes, architectural patterns, historical bugs, and applied fixes across all systems.
 
+## 📅 Log Entry: Wednesday, 30 December 2026 | 08:34 PM IST
+
+### 155. Ultra-Safe Slow-Burn Udemy Expansion (`OnlineCourses.ooo` + 45-Page `RealDiscount` + Anti-Ban Pacing)
+* **Applied Upgrades**:
+  - `devi/operator/udemy_enroller.py`: Added `OnlineCourses.ooo` (pages 1–5), expanded `scrape_real_discount` to `45` pages (`4,500` listings scan), and widened human-like delays (`2.5–4.5s` probe jitter, `15–25s` batch jitter, `6–10s` single fallback jitter) for zero-ban 8h autopilot safety.
+
 ## 📅 Log Entry: Wednesday, 30 December 2026 | 08:22 PM IST
 
 ### 154. 1-vCPU Media Guard, Bot Singleton Lock, Radar Time-Prune & Udemy Slug Cache

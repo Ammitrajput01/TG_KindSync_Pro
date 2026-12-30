@@ -497,6 +497,7 @@ def scrape_html_coupon_pages(sess) -> list[CouponCandidate]:
         ("CouponScorpion", ["https://couponscorpion.com/", "https://couponscorpion.com/page/2/", "https://couponscorpion.com/page/3/"]),
         ("Coursevania", ["https://coursevania.com/courses/"]),
         ("E-next", ["https://jobs.e-next.in/course/udemy", "https://jobs.e-next.in/course/udemy/2", "https://jobs.e-next.in/course/udemy/3"]),
+        ("OnlineCourses", ["https://www.onlinecourses.ooo/"] + [f"https://www.onlinecourses.ooo/page/{p}/" for p in range(2, 6)]),
     ]
     candidates: list[CouponCandidate] = []
     with ThreadPoolExecutor(max_workers=len(source_pages)) as pool:
@@ -832,7 +833,7 @@ def run_udemy_auto_enroll_sync(
     run_started_t = time.monotonic()
     known_ids = _get_known_course_ids(db_path)
 
-    all_cands = scrape_real_discount(sess, pages=20) + scrape_html_coupon_pages(sess)
+    all_cands = scrape_real_discount(sess, pages=45) + scrape_html_coupon_pages(sess)
     dedup_cands: list[CouponCandidate] = []
     seen_keys: set[tuple[str, str]] = set()
     for c in all_cands:
@@ -860,7 +861,7 @@ def run_udemy_auto_enroll_sync(
             f"👤 <b>Account:</b> <code>{html.escape(user_info)}</code>\n"
             f"🌐 <b>Total Scraped:</b> <code>{len(all_cands)}</code> ({html.escape(raw_src_str)})\n"
             f"🆕 <b>Fresh (Unseen) Candidates:</b> <code>{len(dedup_cands)}</code> ({html.escape(fresh_src_str)})\n"
-            f"🛡️ <b>Pacing:</b> <code>1.2-2.6s probe | 8-15s batch | 5-item cart</code>",
+            f"🛡️ <b>Pacing:</b> <code>2.5-4.5s probe | 15-25s batch | 5-item cart</code>",
             dm_admins=False,
         )
 
@@ -906,7 +907,7 @@ def run_udemy_auto_enroll_sync(
                     dm_admins=False,
                 )
             if pace_delays:
-                time.sleep(random.uniform(8.0, 15.0))
+                time.sleep(random.uniform(15.0, 25.0))
         else:
             # Fallback to single-item checkout so 1 bad coupon in a batch never blocks the other 4
             for c in ready_batch:
@@ -926,7 +927,7 @@ def run_udemy_auto_enroll_sync(
                     consecutive_throttles = 0
                     enrolled_titles.append(f"{c.title} [{c.source}]")
                     if pace_delays:
-                        time.sleep(random.uniform(4.0, 7.5))
+                        time.sleep(random.uniform(6.0, 10.0))
                 else:
                     failed_cnt += 1
         ready_batch.clear()
@@ -938,7 +939,7 @@ def run_udemy_auto_enroll_sync(
         if max_enrollments > 0 and (len(enrolled_titles) + len(ready_batch)) >= max_enrollments:
             break
         if pace_delays:
-            time.sleep(random.uniform(1.2, 2.6))
+            time.sleep(random.uniform(2.5, 4.5))
         status, detail = verify_candidate_free_unowned(sess, creds, cand)
         if status == "rate_limited":
             consecutive_throttles += 1
