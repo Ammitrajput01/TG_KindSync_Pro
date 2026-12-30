@@ -55,6 +55,7 @@ def test_run_game_radar_sync_dedups_seen(tmp_path, monkeypatch):
     monkeypatch.setattr("devi.operator.game_radar._make_http_session", lambda: object())
     monkeypatch.setattr("devi.operator.game_radar.fetch_epic_free_games", lambda s: [sample[0]])
     monkeypatch.setattr("devi.operator.game_radar.fetch_gamerpower_free_games", lambda s: [sample[1]])
+    monkeypatch.setattr("devi.operator.game_radar.fetch_freetogame_pc", lambda s: [])
 
     r1 = run_game_radar_sync(notify_telegram=False, db_path=dbp)
     assert r1["discovered"] == 2
@@ -63,3 +64,4 @@ def test_run_game_radar_sync_dedups_seen(tmp_path, monkeypatch):
     r2 = run_game_radar_sync(notify_telegram=False, db_path=dbp)
     assert r2["discovered"] == 2
     assert r2["new_alerts"] == 0
+

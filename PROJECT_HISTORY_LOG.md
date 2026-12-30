@@ -2,6 +2,12 @@
 
 This log permanently documents root causes, architectural patterns, historical bugs, and applied fixes across all systems.
 
+## 📅 Log Entry: Wednesday, 30 December 2026 | 10:02 PM IST
+
+### 162. Expanded Free Games Radar to 5 Sources (Epic, Steam, Android, DLC, FreeToGame PC) + Anti-Flood Digest
+* **Applied Upgrades**:
+  - `devi/operator/game_radar.py`: Added GamerPower Android & DLC feeds (`GAMERPOWER_ANDROID_URL`, `GAMERPOWER_DLC_URL`), `FreeToGame` PC catalog (`fetch_freetogame_pc`), and `_send_batch_game_digest()` so bulk drops send 1 clean digest instead of flooding Telegram.
+
 ## 📅 Log Entry: Wednesday, 30 December 2026 | 09:56 PM IST
 
 ### 161. Added 6h Free Games Radar (`Epic PC & Android + Steam`) with `/freegames` Command

@@ -24,6 +24,9 @@ EPIC_PROMO_URL = (
     "?locale=en-US&country=IN&allowCountries=IN"
 )
 GAMERPOWER_GAMES_URL = "https://www.gamerpower.com/api/giveaways?type=game"
+GAMERPOWER_ANDROID_URL = "https://www.gamerpower.com/api/giveaways?platform=android"
+GAMERPOWER_DLC_URL = "https://www.gamerpower.com/api/giveaways?type=dlc"
+FREETOGAME_PC_URL = "https://www.freetogame.com/api/games?platform=pc"
 
 
 @dataclass
@@ -107,33 +110,70 @@ def fetch_epic_free_games(sess) -> list[FreeGameItem]:
 
 def fetch_gamerpower_free_games(sess) -> list[FreeGameItem]:
     items: list[FreeGameItem] = []
+    seen_ids: set[str] = set()
+    for url in (GAMERPOWER_GAMES_URL, GAMERPOWER_ANDROID_URL, GAMERPOWER_DLC_URL):
+        try:
+            r = sess.get(url, timeout=15)
+            if r.status_code != 200:
+                continue
+            data = r.json()
+            if not isinstance(data, list):
+                continue
+            for g in data:
+                plat = str(g.get("platforms") or "")
+                plat_l = plat.lower()
+                if not any(k in plat_l for k in ("steam", "epic", "android", "pc", "gog", "itch")):
+                    continue
+                gid = str(g.get("id") or g.get("title"))
+                if gid in seen_ids:
+                    continue
+                seen_ids.add(gid)
+                store = (
+                    "Steam" if "steam" in plat_l else
+                    "Epic Games" if "epic" in plat_l else
+                    "Android" if "android" in plat_l else
+                    "GOG" if "gog" in plat_l else "PC"
+                )
+                items.append(
+                    FreeGameItem(
+                        giveaway_key=f"gp:{gid}",
+                        title=str(g.get("title") or "Free Game"),
+                        platform=plat or store,
+                        store=store,
+                        worth=str(g.get("worth") or "Free"),
+                        end_date=str(g.get("end_date") or "Limited")[:10],
+                        claim_url=str(g.get("open_giveaway_url") or ""),
+                    )
+                )
+        except Exception as exc:
+            logger.debug(f"GamerPower fetch note ({url}): {exc}")
+    return items
+
+
+def fetch_freetogame_pc(sess) -> list[FreeGameItem]:
+    items: list[FreeGameItem] = []
     try:
-        r = sess.get(GAMERPOWER_GAMES_URL, timeout=15)
+        r = sess.get(FREETOGAME_PC_URL, timeout=15)
         if r.status_code != 200:
             return items
         data = r.json()
         if not isinstance(data, list):
             return items
         for g in data:
-            plat = str(g.get("platforms") or "")
-            plat_l = plat.lower()
-            if not any(k in plat_l for k in ("steam", "epic", "android", "pc")):
-                continue
-            store = "Steam" if "steam" in plat_l else ("Epic Games" if "epic" in plat_l else ("Android" if "android" in plat_l else "PC"))
             gid = str(g.get("id") or g.get("title"))
             items.append(
                 FreeGameItem(
-                    giveaway_key=f"gp:{gid}",
-                    title=str(g.get("title") or "Free Game"),
-                    platform=plat or store,
-                    store=store,
-                    worth=str(g.get("worth") or "Free"),
-                    end_date=str(g.get("end_date") or "Limited")[:10],
-                    claim_url=str(g.get("open_giveaway_url") or ""),
+                    giveaway_key=f"ftg:{gid}",
+                    title=str(g.get("title") or "Free PC Game"),
+                    platform=str(g.get("platform") or "PC"),
+                    store=str(g.get("genre") or "FreeToGame PC"),
+                    worth="Free-to-Play",
+                    end_date="Always Free",
+                    claim_url=str(g.get("game_url") or ""),
                 )
             )
     except Exception as exc:
-        logger.debug(f"GamerPower fetch note: {exc}")
+        logger.debug(f"FreeToGame fetch note: {exc}")
     return items
 
 
@@ -244,10 +284,58 @@ def _send_game_alert(item: FreeGameItem, db_path=DEFAULT_DB_PATH) -> None:
         _post(adm)
 
 
+def _send_batch_game_digest(items: list[FreeGameItem], db_path=DEFAULT_DB_PATH) -> None:
+    """Sends 1 clean summary card when >6 new games drop at once (prevents Telegram flood)."""
+    token = _get_bot_token()
+    if not token or not items:
+        return
+    hq_id = int(os.getenv("ADMIN_HUB_CHAT_ID", "-1003942399840") or -1003942399840)
+    rows = []
+    for it in items[:15]:
+        rows.append(
+            f"• <a href=\"{html.escape(it.claim_url)}\"><b>{html.escape(it.title[:55])}</b></a> "
+            f"[<code>{html.escape(it.store)}</code> · {html.escape(it.worth)}]"
+        )
+    extra = f"\n<i>...and {len(items) - 15} more indexed in SQLite!</i>" if len(items) > 15 else ""
+    text = (
+        f"🎮 <b>FREE GAMES RADAR — {len(items)} NEW GAMES FOUND!</b>\n"
+        f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+        + "\n".join(rows)
+        + extra
+    )
+
+    def _post(chat_id: int, thread_id: int | None = None) -> None:
+        body: dict[str, Any] = {
+            "chat_id": int(chat_id),
+            "text": text[:4000],
+            "parse_mode": "HTML",
+            "disable_web_page_preview": True,
+        }
+        if thread_id:
+            body["message_thread_id"] = int(thread_id)
+        req = urllib.request.Request(
+            f"https://api.telegram.org/bot{token}/sendMessage",
+            data=json.dumps(body).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=12):
+                pass
+        except Exception:
+            pass
+
+    tid = _resolve_game_hq_topic(token, hq_id, db_path=db_path)
+    if tid:
+        _post(hq_id, thread_id=tid)
+    for adm in ADMIN_IDS:
+        _post(adm)
+
+
 def run_game_radar_sync(notify_telegram: bool = True, db_path=DEFAULT_DB_PATH) -> dict[str, Any]:
     ensure_game_radar_tables(db_path)
     sess = _make_http_session()
-    discovered = fetch_epic_free_games(sess) + fetch_gamerpower_free_games(sess)
+    discovered = fetch_epic_free_games(sess) + fetch_gamerpower_free_games(sess) + fetch_freetogame_pc(sess)
 
     with sqlite_session(db_path, timeout=20.0) as conn:
         seen = {r[0] for r in conn.execute("SELECT giveaway_key FROM game_freebies_history").fetchall()}
@@ -262,9 +350,15 @@ def run_game_radar_sync(notify_telegram: bool = True, db_path=DEFAULT_DB_PATH) -
             )
         conn.commit()
 
-    if notify_telegram:
-        for it in new_items[:12]:
-            _send_game_alert(it, db_path=db_path)
+    if notify_telegram and new_items:
+        # Prioritize limited-time paid giveaways (Epic/GamerPower) individually if <=6, else send clean digest
+        promo_items = [it for it in new_items if not it.giveaway_key.startswith("ftg:")]
+        to_show = promo_items if promo_items else new_items
+        if len(to_show) <= 6:
+            for it in to_show:
+                _send_game_alert(it, db_path=db_path)
+        else:
+            _send_batch_game_digest(to_show, db_path=db_path)
 
     return {
         "ok": True,
@@ -287,3 +381,4 @@ if __name__ == "__main__":
     args = p.parse_args()
     if args.run:
         print(json.dumps(run_game_radar_sync(notify_telegram=True), indent=2))
+
