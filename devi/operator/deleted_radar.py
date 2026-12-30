@@ -46,6 +46,9 @@ def ensure_radar_tables() -> None:
         )
 
 
+_LAST_RADAR_PRUNE_TS: float = 0.0
+
+
 def record_message(
     chat_id: int,
     msg_id: int,
@@ -75,8 +78,10 @@ def record_message(
                 float(ts),
             ),
         )
-        # Lightweight opportunistic prune of expired (>24h) entries
-        if int(msg_id) % 50 == 0:
+        # Time-based opportunistic prune of expired (>24h) entries (every 10 min)
+        global _LAST_RADAR_PRUNE_TS
+        if ts - _LAST_RADAR_PRUNE_TS >= 600:
+            _LAST_RADAR_PRUNE_TS = ts
             conn.execute("DELETE FROM deleted_radar_cache WHERE created_at < ?", (ts - CACHE_TTL_SECONDS,))
 
 

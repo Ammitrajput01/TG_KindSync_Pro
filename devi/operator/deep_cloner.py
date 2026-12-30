@@ -987,6 +987,10 @@ async def publish_topic_summary_and_index(
     if failed_cnt == 0 and tid > 1 and os.getenv("AUTO_CLOSE_TOPICS", "false").strip().lower() in ("true", "1", "yes"):
         await set_forum_topic_closed(bot_token, user_client, target_chat_id, tid, closed=True)
 
+    if _SHARED_BOT_HTTP_SESSION and not _SHARED_BOT_HTTP_SESSION.closed:
+        with suppress(Exception):
+            await _SHARED_BOT_HTTP_SESSION.close()
+
 
 async def _safe_resolve_entity(client: TelegramClient, target):
     """Safely resolves an input peer entity for an ID or username, with full dialog scanning fallback."""

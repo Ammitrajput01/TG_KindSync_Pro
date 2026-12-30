@@ -79,6 +79,15 @@ def ensure_udemy_tables(db_path=DEFAULT_DB_PATH) -> None:
     with sqlite_session(db_path, timeout=30.0) as conn:
         conn.execute(
             """
+            CREATE TABLE IF NOT EXISTS udemy_slug_cache (
+                slug TEXT PRIMARY KEY,
+                course_id INTEGER NOT NULL,
+                cached_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
+        conn.execute(
+            """
             CREATE TABLE IF NOT EXISTS udemy_auth_config (
                 id INTEGER PRIMARY KEY CHECK (id = 1),
                 access_token_enc TEXT,
@@ -576,15 +585,38 @@ def _extract_retry_after_sec(resp_text: str, default: int = 65) -> int:
     return default
 
 
+def _get_cached_slug_course_id(slug: str, db_path=DEFAULT_DB_PATH) -> Optional[int]:
+    if not slug:
+        return None
+    ensure_udemy_tables(db_path)
+    with sqlite_session(db_path, timeout=15.0) as conn:
+        row = conn.execute("SELECT course_id FROM udemy_slug_cache WHERE slug = ?", (slug.lower(),)).fetchone()
+    return int(row[0]) if row and row[0] else None
+
+
+def _save_cached_slug_course_id(slug: str, course_id: int, db_path=DEFAULT_DB_PATH) -> None:
+    if not slug or not course_id:
+        return
+    ensure_udemy_tables(db_path)
+    with sqlite_session(db_path, timeout=15.0, immediate=True) as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO udemy_slug_cache (slug, course_id, cached_at) VALUES (?, ?, CURRENT_TIMESTAMP)",
+            (slug.lower(), int(course_id)),
+        )
+        conn.commit()
+
+
 def verify_candidate_free_unowned(
     sess,
     creds: dict[str, str],
     cand: CouponCandidate,
 ) -> tuple[str, str]:
     """Verifies course ID, ownership, and 100% free (0.0) coupon price before checkout."""
-    cid = cand.course_id or _resolve_course_id_from_slug(sess, creds, cand.slug)
+    cid = cand.course_id or _get_cached_slug_course_id(cand.slug) or _resolve_course_id_from_slug(sess, creds, cand.slug)
     if not cid:
         return "skipped", "Course ID resolve failed"
+    if not cand.course_id and not cand.slug.isdigit():
+        _save_cached_slug_course_id(cand.slug, cid)
     cand.course_id = cid
 
     referer = cand.url or f"https://www.udemy.com/course/{cand.slug}/?couponCode={cand.coupon_code}"
@@ -658,7 +690,7 @@ def submit_checkout_items(
             timeout=20,
         )
     if chk.status_code == 504:
-        return "enrolled", f"Enrolled {len(batch)} item(s) (504 gateway)"
+        return "failed", "Checkout HTTP 504 (gateway timeout — retryable)"
     if chk.status_code in (200, 201):
         try:
             j = chk.json()

@@ -494,14 +494,14 @@ class MediaDownloaderEngine:
             if aria2_bin and not is_socks_proxy:
                 opts["external_downloader"] = aria2_bin
                 opts["external_downloader_args"] = {
-                    "aria2c": ["--max-connection-per-server=8", "--split=8", "--min-split-size=1M", "--quiet=true"]
+                    "aria2c": ["--max-connection-per-server=4", "--split=4", "--min-split-size=1M", "--quiet=true"]
                 }
             else:
-                opts["concurrent_fragment_downloads"] = 8
+                opts["concurrent_fragment_downloads"] = 4
             opts["http_chunk_size"] = 10 * 1024 * 1024  # 10 MB chunks prevent YouTube progressive throttling
 
             opts["ignoreerrors"] = False
-            opts["postprocessor_args"] = {"Merger+ffmpeg": ["-movflags", "+faststart"]}
+            opts["postprocessor_args"] = {"Merger+ffmpeg": ["-threads", "1", "-movflags", "+faststart"]}
             if progress_callback is not None:
                 def _ydl_progress_hook(d: Dict[str, Any]):
                     if d.get("status") == "downloading":
@@ -542,6 +542,9 @@ class MediaDownloaderEngine:
                             break
                 except Exception as ex:
                     last_err = ex
+                    _emsg = str(ex).lower()
+                    if any(p in _emsg for p in ("private video", "video unavailable", "has been removed", "copyright", "members-only", "account associated with this video has been terminated")):
+                        break
             if not info:
                 raise RuntimeError(f"Download failed for {url}: {last_err}")
             base_stem = Path(video_filename).stem

@@ -15055,5 +15055,24 @@ class DeviTelegramBot:
 
 
 if __name__ == "__main__":
+    _lock_fp = None
+    if sys.platform.startswith("linux"):
+        try:
+            import fcntl
+            os.makedirs("data", exist_ok=True)
+            _lock_fp = open("data/kinddoc_bot.lock", "w")
+            fcntl.flock(_lock_fp.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            _lock_fp.write(str(os.getpid()))
+            _lock_fp.flush()
+        except BlockingIOError:
+            print("⚠️ KindDoc Bot already running (lock held). Exiting cleanly.")
+            sys.exit(0)
+        except Exception:
+            pass
+        try:
+            import uvloop
+            asyncio.set_event_loop_policy(uvloop.EventLoopPolicy())
+        except Exception:
+            pass
     bot = DeviTelegramBot()
     asyncio.run(bot.start())

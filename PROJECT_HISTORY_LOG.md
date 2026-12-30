@@ -2,6 +2,38 @@
 
 This log permanently documents root causes, architectural patterns, historical bugs, and applied fixes across all systems.
 
+## 📅 Log Entry: Wednesday, 30 December 2026 | 08:22 PM IST
+
+### 154. 1-vCPU Media Guard, Bot Singleton Lock, Radar Time-Prune & Udemy Slug Cache
+* **Applied Updates**:
+  - `devi/operator/media_downloader.py`: Added `ffmpeg -threads 1`, capped `aria2c`/`concurrent_fragment_downloads` to `4` for 1-vCPU ARM64 stability, and fast-fail on permanent YouTube errors (private/unavailable/copyright).
+  - `devi/operator/deleted_radar.py`: Switched opportunistic pruning in `record_message()` to a 600s time-based interval (`_LAST_RADAR_PRUNE_TS`).
+  - `devi/operator/telegram_bot.py`: Added Linux `fcntl.flock` singleton lock (`data/kinddoc_bot.lock`) in `__main__` to prevent duplicate polling (`409 Conflict`).
+  - `devi/operator/udemy_enroller.py`: Added `udemy_slug_cache` SQLite table for `slug -> course_id` caching to eliminate redundant Udemy API lookups.
+
+## 📅 Log Entry: Wednesday, 30 December 2026 | 08:16 PM IST
+
+### 153. P0/P1 Deep Audit Fixes: `uvloop`, `BoundedLRUCache.pop`, DuckDB `msg_id`, Session Leak & RBAC Guard
+* **Applied Fixes**:
+  - `tg_kindsync_pro.py`: Added `BoundedLRUCache.pop()` (fixes `AttributeError` in `StateManager.daemon_writer`), removed sync `time.sleep(0.02)` inside `_write_engine_telemetry()`, and enabled `uvloop` on Linux in `optimize_runtime()`.
+  - `devi/operator/telegram_bot.py`: Enabled `uvloop` on Linux in `__main__`.
+  - `polyglot_accelerator.py` & `devi/operator/polyglot_accelerator.py`: Fixed `DuckDBVectorScanner.check_duplicate_ids()` column name (`msg_id` instead of `source_msg_id`) and switched `PredictiveFloodPacer._history` to `collections.deque` `O(k)` eviction.
+  - `devi/operator/deep_cloner.py`: Closed `_SHARED_BOT_HTTP_SESSION` at the end of `publish_topic_summary_and_index()`.
+  - `devi/operator/udemy_enroller.py`: Changed HTTP `504` gateway timeout handling in `submit_checkout_items()` to `"failed"` (retryable) instead of false-positive `"enrolled"`.
+  - `web_dashboard.py`: Enforced `role == "admin"` check on admin endpoints in `_handle_raw_client()`.
+
+## 📅 Log Entry: Wednesday, 30 December 2026 | 07:28 PM IST
+
+### 152. Completed Tier-1 Polyglot Mastery Stack (`blood-lang`, `rust-pro`, `rust-async-patterns`, `typescript-pro`)
+* **Applied Update**:
+  - Downloaded official `blood-lang` `references/` (`language.md`, `packages.md`, `traps.md`) into `.agents/skills/blood-lang/references/`.
+  - Promoted `rust-pro`, `rust-async-patterns`, and `typescript-pro` from `skills-vault` into Tier-1 `.agents/skills/`, joining `python-patterns`, `async-python-patterns`, `python-performance-optimization`, `go-concurrency-patterns`, `cpp-coding-standards`, and `blood-lang`. Zero changes to production runtime.
+
+## 📅 Log Entry: Wednesday, 30 December 2026 | 07:24 PM IST
+
+### 151. Integrated Official Blood Language Skill (`blood-lang`)
+* **Applied Update**: Downloaded and registered `anomalyco/blood` (`v0.0.28`) official agent skill into `.agents/skills/blood-lang/SKILL.md` covering lifetime-free ownership (`view`, `mut`, `move`, `linear struct`), typed algebraic effects (`needs`/`fails`/`provide`), property/model testing, `std` signatures, CLI workflow (`blood check`/`test`/`lint`/`build`/`map`), and safety/pitfall rules. Zero changes to production runtime.
+
 ## 📅 Log Entry: Wednesday, 30 December 2026 | 06:48 PM IST
 
 ### 150. Fixed Repeated Blank Topic Heading Cards in `--dlq` / Forwarder Loop

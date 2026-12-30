@@ -434,6 +434,10 @@ class AdminTelemetry:
 
 def optimize_runtime():
     gc.set_threshold(700, 10, 10)
+    if sys.platform.startswith("linux"):
+        with suppress(Exception):
+            import uvloop
+            asyncio.set_event_loop_policy(uvloop.EventLoopPolicy())
     with suppress(Exception):
         asyncio.get_running_loop().set_debug(False)
 
@@ -1432,6 +1436,8 @@ class BoundedLRUCache:
             self._cache.popitem(last=False)
     def __contains__(self, item):
         return item in self._cache
+    def pop(self, item, default=None):
+        return self._cache.pop(item, default)
     def __len__(self):
         return len(self._cache)
 
@@ -4854,7 +4860,7 @@ class TerminalPlatform:
                     os.replace(tmp_file, telem_file)
                     break
                 except PermissionError:
-                    time.sleep(0.02)
+                    break
         except Exception:
             pass
 

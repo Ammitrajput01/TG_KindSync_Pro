@@ -3083,12 +3083,21 @@ class DashboardServer:
                     self._send_raw(writer, 200, "application/json", json.dumps({"authenticated": True, "username": sess["username"], "role": sess["role"]}).encode("utf-8"))
                 else:
                     self._send_raw(writer, 401, "application/json", json.dumps({"authenticated": False}).encode("utf-8"))
-            elif path.startswith("/api/") and not any(
-                line.lower().startswith("authorization: bearer ") and self.auth_mgr.verify_token(line.split(" ", 2)[2].strip())
-                for line in lines
-            ):
-                self._send_raw(writer, 401, "application/json", json.dumps({"error": "Unauthorized"}).encode("utf-8"))
-            elif path == "/api/auth/users":
+            elif path.startswith("/api/"):
+                _raw_tok = ""
+                for line in lines:
+                    if line.lower().startswith("authorization: bearer "):
+                        _raw_tok = line.split(" ", 2)[2].strip()
+                        break
+                _raw_sess = self.auth_mgr.verify_token(_raw_tok)
+                if not _raw_sess:
+                    self._send_raw(writer, 401, "application/json", json.dumps({"error": "Unauthorized"}).encode("utf-8"))
+                    return
+                _admin_paths = ("/api/auth/users", "/api/auth/create_user", "/api/auth/delete_user", "/api/clear_dlq", "/api/backup")
+                if path in _admin_paths and _raw_sess.get("role") != "admin":
+                    self._send_raw(writer, 403, "application/json", json.dumps({"error": "Forbidden: Admin role required"}).encode("utf-8"))
+                    return
+            if path == "/api/auth/users":
                 self._send_raw(writer, 200, "application/json", json.dumps({"users": self.auth_mgr.list_users()}).encode("utf-8"))
             elif path == "/api/auth/create_user" and method == "POST":
                 ok, msg = self.auth_mgr.create_user(body_dict.get("username", ""), body_dict.get("password", ""), body_dict.get("role", "viewer"))

@@ -125,10 +125,10 @@ class DuckDBVectorScanner:
                 id_list_str = ",".join(str(m) for m in msg_ids if isinstance(m, int))
                 if id_list_str:
                     res = self._con.execute(f"""
-                        SELECT source_msg_id 
+                        SELECT msg_id 
                         FROM sqlite_db.forwarded 
-                        WHERE source_chat = {chat_id} AND source_msg_id IN ({id_list_str})
-                    """).fetchall()
+                        WHERE source_chat = ? AND msg_id IN ({id_list_str})
+                    """, [str(chat_id)]).fetchall()
                     return {row[0] for row in res}
             except Exception as duck_err:
                 logger.debug(f"DuckDB scan fallback triggered: {duck_err}")
@@ -138,8 +138,8 @@ class DuckDBVectorScanner:
             conn = sqlite3.connect(db_path, timeout=10.0)
             cur = conn.cursor()
             placeholders = ",".join("?" for _ in msg_ids)
-            query = f"SELECT source_msg_id FROM forwarded WHERE source_chat = ? AND source_msg_id IN ({placeholders})"
-            cur.execute(query, [chat_id] + list(msg_ids))
+            query = f"SELECT msg_id FROM forwarded WHERE source_chat = ? AND msg_id IN ({placeholders})"
+            cur.execute(query, [str(chat_id)] + list(msg_ids))
             existing = {row[0] for row in cur.fetchall()}
             conn.close()
             return existing
@@ -218,16 +218,18 @@ class PredictiveFloodPacer:
     it dynamically inserts an adaptive micro-pause (30ms - 80ms) BEFORE
     Telegram throws a FloodWait. Never skips videos, keeping sequences 100% fluid.
     """
+    from collections import deque as _deque
     _window_seconds = 30.0
     _max_burst = 26
-    _history: List[float] = []
+    _history = _deque()
 
     @classmethod
     async def pace(cls) -> float:
         """Paces the current task. Returns the micro-pause duration applied."""
         now = time.monotonic()
-        # Evict timestamps older than rolling window
-        cls._history = [t for t in cls._history if now - t < cls._window_seconds]
+        # Evict timestamps older than rolling window in O(k)
+        while cls._history and now - cls._history[0] >= cls._window_seconds:
+            cls._history.popleft()
         applied_wait = 0.0
         if len(cls._history) >= cls._max_burst:
             oldest = cls._history[0]
