@@ -239,6 +239,7 @@ def attach_deleted_radar(
 
     @client.on(events.MessageDeleted())
     async def _on_deleted(event):
+        nonlocal account_label
         try:
             chat_id = getattr(event, "chat_id", None)
             if chat_id and int(chat_id) == int(hq_chat_id):
@@ -246,6 +247,12 @@ def attach_deleted_radar(
             records = pop_deleted_records(chat_id, getattr(event, "deleted_ids", []) or [])
             if not records:
                 return
+            if not account_label:
+                with suppress(Exception):
+                    _me = await client.get_me()
+                    _un = getattr(_me, "username", None)
+                    _fn = getattr(_me, "first_name", "") or ""
+                    account_label = f"@{_un}" if _un else (_fn or str(getattr(_me, "id", "Primary")))
             async with aiohttp.ClientSession() as session:
                 send_url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
                 topic_cache: dict[int, int | None] = {}
