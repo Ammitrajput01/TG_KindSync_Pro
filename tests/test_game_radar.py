@@ -54,6 +54,7 @@ def test_run_game_radar_sync_dedups_seen(tmp_path, monkeypatch):
     ]
     monkeypatch.setattr("devi.operator.game_radar._make_http_session", lambda: object())
     monkeypatch.setattr("devi.operator.game_radar.fetch_epic_free_games", lambda s: [sample[0]])
+    monkeypatch.setattr("devi.operator.game_radar.fetch_steam_100_off_specials", lambda s: [])
     monkeypatch.setattr("devi.operator.game_radar.fetch_gamerpower_free_games", lambda s: [sample[1]])
     monkeypatch.setattr("devi.operator.game_radar.fetch_freetogame_pc", lambda s: [])
 
@@ -64,4 +65,15 @@ def test_run_game_radar_sync_dedups_seen(tmp_path, monkeypatch):
     r2 = run_game_radar_sync(notify_telegram=False, db_path=dbp)
     assert r2["discovered"] == 2
     assert r2["new_alerts"] == 0
+
+
+def test_steam_credentials_encrypted_roundtrip(tmp_path):
+    from devi.operator.game_radar import load_steam_credentials, save_steam_credentials
+
+    dbp = tmp_path / "steam_auth.sqlite"
+    assert save_steam_credentials("kind_doctor4u1", "76561198765660823", "sid123", "sec456", db_path=dbp) is True
+    loaded = load_steam_credentials(db_path=dbp)
+    assert loaded["account_name"] == "kind_doctor4u1"
+    assert loaded["sessionid"] == "sid123"
+    assert loaded["steamLoginSecure"] == "sec456"
 

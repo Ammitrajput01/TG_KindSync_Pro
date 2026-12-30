@@ -2,6 +2,13 @@
 
 This log permanently documents root causes, architectural patterns, historical bugs, and applied fixes across all systems.
 
+## 📅 Log Entry: Wednesday, 30 December 2026 | 10:33 PM IST
+
+### 163. Added Fernet-Encrypted Steam 100%-Off Auto-Claimer (`addfreelicense`) to `game_radar.py`
+* **Applied Feature**:
+  - `devi/operator/game_radar.py`: Added `steam_auth_config` table (`save_steam_credentials` / `load_steam_credentials` encrypted via Fernet), `fetch_steam_100_off_specials()`, and `auto_claim_steam_items()` calling Steam Store `/freelicense/addfreelicense/{appid}` with Telegram confirmation alerts.
+  - `tests/test_game_radar.py`: Added `test_steam_credentials_encrypted_roundtrip`.
+
 ## 📅 Log Entry: Wednesday, 30 December 2026 | 10:02 PM IST
 
 ### 162. Expanded Free Games Radar to 5 Sources (Epic, Steam, Android, DLC, FreeToGame PC) + Anti-Flood Digest

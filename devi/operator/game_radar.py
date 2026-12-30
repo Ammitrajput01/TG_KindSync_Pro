@@ -9,6 +9,7 @@ import html
 import json
 import logging
 import os
+import re
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
@@ -55,7 +56,120 @@ def ensure_game_radar_tables(db_path=DEFAULT_DB_PATH) -> None:
             )
             """
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS steam_auth_config (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                account_name TEXT DEFAULT '',
+                steam_id TEXT DEFAULT '',
+                sessionid_enc TEXT DEFAULT '',
+                login_secure_enc TEXT DEFAULT '',
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
         conn.commit()
+
+
+def save_steam_credentials(account_name: str, steam_id: str, sessionid: str, steam_login_secure: str, db_path=DEFAULT_DB_PATH) -> bool:
+    ensure_game_radar_tables(db_path)
+    from devi.operator.udemy_enroller import _encrypt_val
+    sid_enc = _encrypt_val(sessionid.strip()) if sessionid else ""
+    sec_enc = _encrypt_val(steam_login_secure.strip()) if steam_login_secure else ""
+    with sqlite_session(db_path, timeout=20.0, immediate=True) as conn:
+        conn.execute(
+            """
+            INSERT INTO steam_auth_config (id, account_name, steam_id, sessionid_enc, login_secure_enc, updated_at)
+            VALUES (1, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(id) DO UPDATE SET
+                account_name = excluded.account_name,
+                steam_id = excluded.steam_id,
+                sessionid_enc = excluded.sessionid_enc,
+                login_secure_enc = excluded.login_secure_enc,
+                updated_at = CURRENT_TIMESTAMP
+            """,
+            (account_name.strip(), str(steam_id).strip(), sid_enc, sec_enc),
+        )
+        conn.commit()
+    return True
+
+
+def load_steam_credentials(db_path=DEFAULT_DB_PATH) -> dict[str, str]:
+    ensure_game_radar_tables(db_path)
+    with sqlite_session(db_path, timeout=15.0) as conn:
+        row = conn.execute(
+            "SELECT account_name, steam_id, sessionid_enc, login_secure_enc FROM steam_auth_config WHERE id = 1"
+        ).fetchone()
+    if not row or not row[3]:
+        return {}
+    from devi.operator.udemy_enroller import _decrypt_val
+    try:
+        sid = _decrypt_val(row[2]) if row[2] else ""
+        sec = _decrypt_val(row[3])
+        return {"account_name": row[0] or "", "steam_id": row[1] or "", "sessionid": sid, "steamLoginSecure": sec}
+    except Exception:
+        return {}
+
+
+def fetch_steam_100_off_specials(sess) -> list[FreeGameItem]:
+    """Fetches live 100%-off limited-time Steam store specials."""
+    items: list[FreeGameItem] = []
+    try:
+        r = sess.get(
+            "https://store.steampowered.com/search/results/?query&maxprice=free&specials=1&cc=in&l=english&infinite=1",
+            timeout=15,
+        )
+        if r.status_code != 200:
+            return items
+        html_txt = r.json().get("results_html") or ""
+        for m in re.finditer(r'data-ds-appid="(\d+)"[^>]*>.*?<span class="title">([^<]+)</span>', html_txt, flags=re.S):
+            appid, title = m.group(1), html.unescape(m.group(2).strip())
+            items.append(
+                FreeGameItem(
+                    giveaway_key=f"steam_app:{appid}",
+                    title=title,
+                    platform="PC (Steam)",
+                    store="Steam",
+                    worth="100% OFF",
+                    end_date="Limited Promo",
+                    claim_url=f"https://store.steampowered.com/app/{appid}/",
+                )
+            )
+    except Exception as exc:
+        logger.debug(f"Steam specials scan note: {exc}")
+    return items
+
+
+def auto_claim_steam_items(sess, items: list[FreeGameItem], db_path=DEFAULT_DB_PATH) -> list[str]:
+    """Auto-claims Steam free-to-keep app/sub licenses into the user's Steam library."""
+    creds = load_steam_credentials(db_path)
+    if not creds.get("steamLoginSecure"):
+        return []
+    claimed: list[str] = []
+    cookies = {"steamLoginSecure": creds["steamLoginSecure"], "sessionid": creds.get("sessionid", "")}
+    for it in items:
+        if "steam" not in it.store.lower() and "steam" not in it.platform.lower():
+            continue
+        m_app = re.search(r"store\.steampowered\.com/app/(\d+)", it.claim_url or "")
+        if not m_app and it.giveaway_key.startswith("steam_app:"):
+            appid = it.giveaway_key.split(":", 1)[1]
+        elif m_app:
+            appid = m_app.group(1)
+        else:
+            continue
+        try:
+            r = sess.post(
+                f"https://store.steampowered.com/freelicense/addfreelicense/{appid}",
+                data={"ajax": "true", "sessionid": creds.get("sessionid", "")},
+                headers={"Referer": f"https://store.steampowered.com/app/{appid}/", "Origin": "https://store.steampowered.com"},
+                cookies=cookies,
+                timeout=15,
+            )
+            if r.status_code == 200 and ('"success":1' in r.text or '"rgAddedPackages"' in r.text or "added" in r.text.lower()):
+                claimed.append(f"{it.title} (app/{appid})")
+        except Exception:
+            pass
+    return claimed
 
 
 def _make_http_session():
@@ -335,12 +449,18 @@ def _send_batch_game_digest(items: list[FreeGameItem], db_path=DEFAULT_DB_PATH) 
 def run_game_radar_sync(notify_telegram: bool = True, db_path=DEFAULT_DB_PATH) -> dict[str, Any]:
     ensure_game_radar_tables(db_path)
     sess = _make_http_session()
-    discovered = fetch_epic_free_games(sess) + fetch_gamerpower_free_games(sess) + fetch_freetogame_pc(sess)
+    discovered = (
+        fetch_epic_free_games(sess)
+        + fetch_steam_100_off_specials(sess)
+        + fetch_gamerpower_free_games(sess)
+        + fetch_freetogame_pc(sess)
+    )
 
     with sqlite_session(db_path, timeout=20.0) as conn:
         seen = {r[0] for r in conn.execute("SELECT giveaway_key FROM game_freebies_history").fetchall()}
 
     new_items = [it for it in discovered if it.giveaway_key not in seen]
+    steam_claimed = auto_claim_steam_items(sess, new_items, db_path=db_path) if new_items else []
     with sqlite_session(db_path, timeout=20.0, immediate=True) as conn:
         for it in new_items:
             conn.execute(
@@ -360,10 +480,33 @@ def run_game_radar_sync(notify_telegram: bool = True, db_path=DEFAULT_DB_PATH) -
         else:
             _send_batch_game_digest(to_show, db_path=db_path)
 
+    if notify_telegram and steam_claimed:
+        token = _get_bot_token()
+        if token:
+            hq_id = int(os.getenv("ADMIN_HUB_CHAT_ID", "-1003942399840") or -1003942399840)
+            c_txt = "✅ <b>STEAM AUTO-CLAIMED TO LIBRARY!</b>\n" + "\n".join(f"• <b>{html.escape(t)}</b>" for t in steam_claimed[:15])
+            tid = _resolve_game_hq_topic(token, hq_id, db_path=db_path)
+            for cid, t_id in [(hq_id, tid)] + [(a, None) for a in ADMIN_IDS]:
+                try:
+                    body = {"chat_id": int(cid), "text": c_txt[:4000], "parse_mode": "HTML"}
+                    if t_id:
+                        body["message_thread_id"] = int(t_id)
+                    req = urllib.request.Request(
+                        f"https://api.telegram.org/bot{token}/sendMessage",
+                        data=json.dumps(body).encode("utf-8"),
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(req, timeout=10):
+                        pass
+                except Exception:
+                    pass
+
     return {
         "ok": True,
         "discovered": len(discovered),
         "new_alerts": len(new_items),
+        "steam_claimed": len(steam_claimed),
         "new_titles": [it.title for it in new_items[:10]],
     }
 
