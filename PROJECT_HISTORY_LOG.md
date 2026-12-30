@@ -2,6 +2,14 @@
 
 This log permanently documents root causes, architectural patterns, historical bugs, and applied fixes across all systems.
 
+## 📅 Log Entry: Wednesday, 30 December 2026 | 08:42 PM IST
+
+### 156. Fixed & Enriched Telegram Status Cards (`/vps`, `/live`, `/allstatus`, `/udemy`, Udemy Deep Report)
+* **Forensic Root Cause**: `/vps` and `/live` in `devi/operator/telegram_bot.py` still queried stale `TG_KindSync_Friend` and `tmux kindsync` paths; `/udemy` showed `(7 Active)` instead of `9 Active` and omitted tracked/updated counts; `/allstatus` lacked Udemy Engine 3 telemetry; and `udemy_enroller.py` Deep Report omitted lifetime totals and next IST run time.
+* **Applied Fixes**:
+  - `devi/operator/telegram_bot.py`: Updated `/vps` & `/live` to query live `systemd` units, Swap, Disk, active Python engines, and `logs/dlq_recovery.log` with 15s SSH timeout; updated `/udemy` to `9 Active` + `total_tracked` + `updated_at`; added `[ENGINE 3] Udemy` to `/allstatus`.
+  - `devi/operator/udemy_enroller.py`: Enriched Deep Report with Lifetime Totals, exact Next Run IST time, and 429 Circuit Breaker status.
+
 ## 📅 Log Entry: Wednesday, 30 December 2026 | 08:34 PM IST
 
 ### 155. Ultra-Safe Slow-Burn Udemy Expansion (`OnlineCourses.ooo` + 45-Page `RealDiscount` + Anti-Ban Pacing)

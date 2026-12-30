@@ -4999,9 +4999,11 @@ class DeviTelegramBot:
             f"✅ <b>Total Enrolled:</b> <code>{st.get('total_enrolled', 0)}</code> | "
             f"♻️ <b>Owned:</b> <code>{st.get('total_owned', 0)}</code>\n"
             f"⏳ <b>Expired/Paid:</b> <code>{st.get('total_expired', 0)}</code> | "
-            f"⚠️ <b>Failed:</b> <code>{st.get('total_failed', 0)}</code>\n"
-            f"📊 <b>Last Run:</b> <code>{html.escape(st.get('last_run_summary') or 'Never')}</code>\n\n"
-            f"🌐 <b>Sources Breakdown (7 Active):</b>\n{src_block}\n"
+            f"⚠️ <b>Failed:</b> <code>{st.get('total_failed', 0)}</code> | "
+            f"📦 <b>Tracked:</b> <code>{st.get('total_tracked', 0)}</code>\n"
+            f"📊 <b>Last Run:</b> <code>{html.escape(st.get('last_run_summary') or 'Never')}</code>\n"
+            f"🕒 <b>Updated:</b> <code>{html.escape(str(st.get('updated_at') or 'N/A'))}</code>\n\n"
+            f"🌐 <b>Sources Breakdown (9 Active):</b>\n{src_block}\n"
         )
         kb = {
             "inline_keyboard": [
@@ -11796,7 +11798,15 @@ class DeviTelegramBot:
                             f"(<code>{td.get('active_file_progress', 0)}%</code> @ <code>{html.escape(str(td.get('current_speed_formatted') or '0'))}</code>, "
                             f"Batch <code>{td.get('messages_forwarded', 0)}/{td.get('discovered', 0)}</code>)"
                         )
-                await self._send_message(session, chat_id, f"{fw_hdr}\n\n🤖 <b>[ENGINE 2] KindDoc Bot:</b>\n{card_text}{yt_line}", reply_markup=kb, disable_web_page_preview=True, message_thread_id=thread_id)
+                udemy_line = ""
+                with suppress(Exception):
+                    from devi.operator.udemy_enroller import get_udemy_stats
+                    ust = get_udemy_stats()
+                    udemy_line = (
+                        f"\n\n🎓 <b>[ENGINE 3] Udemy 8h Auto-Enroller:</b> <code>{html.escape(ust.get('account_name') or 'Not Linked')}</code> "
+                        f"(✅ <code>{ust.get('total_enrolled', 0)}</code> enrolled | ♻️ <code>{ust.get('total_owned', 0)}</code> owned | 📦 <code>{ust.get('total_tracked', 0)}</code> tracked)"
+                    )
+                await self._send_message(session, chat_id, f"{fw_hdr}\n\n🤖 <b>[ENGINE 2] KindDoc Bot:</b>\n{card_text}{yt_line}{udemy_line}", reply_markup=kb, disable_web_page_preview=True, message_thread_id=thread_id)
             else:
                 await self._send_message(session, chat_id, f"🤖 <b>[ENGINE 2] KindDoc Bot:</b>\n{card_text}{yt_line}", reply_markup=kb, disable_web_page_preview=True, message_thread_id=thread_id)
 
@@ -14360,45 +14370,44 @@ class DeviTelegramBot:
             vps_user = os.getenv("ORACLE_VPS_USER", "ubuntu").strip()
 
             try:
-                ssh_cmd = "df -h / && echo --- && free -m && echo --- && uptime && echo --- && ls -lh /home/ubuntu/TG_KindSync_Friend/logs/forwarder_service.log 2>/dev/null && tmux has-session -t kindsync 2>&1"
+                ssh_cmd = (
+                    "df -h / && echo --- && free -m && echo --- && uptime && echo --- && "
+                    "for s in tg-kinddoc-bot tg-sentinel tg-warp-proxy tg-udemy-enroller.timer; do echo \"$s=$(systemctl is-active $s 2>/dev/null)\"; done && "
+                    "echo --- && ps -eo pid,pcpu,pmem,cmd --no-headers | grep -E 'tg_kindsync_pro|telegram_bot|sentinel_observer' | grep -v grep | head -n 6"
+                )
                 proc = await asyncio.create_subprocess_exec(
-                    "ssh", "-o", "StrictHostKeyChecking=no", "-o", "ConnectTimeout=8",
+                    "ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no", "-o", "ConnectTimeout=8",
                     "-i", key_path, f"{vps_user}@{vps_ip}", ssh_cmd,
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE
                 )
-                stdout, stderr = await proc.communicate()
+                stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=15.0)
                 out_text = stdout.decode("utf-8", errors="replace").strip()
 
                 parts = out_text.split("---")
                 disk_info = parts[0].strip() if len(parts) > 0 else "N/A"
                 ram_info = parts[1].strip() if len(parts) > 1 else "N/A"
                 uptime_info = parts[2].strip() if len(parts) > 2 else "N/A"
-                log_info = parts[3].strip() if len(parts) > 3 else "No large log detected"
+                svc_info = parts[3].strip() if len(parts) > 3 else "N/A"
+                proc_info = parts[4].strip() if len(parts) > 4 else "None"
 
                 disk_lines = disk_info.splitlines()
                 disk_summary = disk_lines[1] if len(disk_lines) > 1 else disk_info
 
                 ram_lines = ram_info.splitlines()
                 ram_summary = ram_lines[1] if len(ram_lines) > 1 else ram_info
-
-                log_summary = "Normal"
-                for l in log_info.splitlines():
-                    if "forwarder_service.log" in l:
-                        tokens = l.split()
-                        if len(tokens) >= 5:
-                            log_summary = f"{tokens[4]} ({tokens[-1]})"
-                            break
+                swap_summary = ram_lines[2] if len(ram_lines) > 2 else "N/A"
 
                 vps_card = (
                     f"☁️ <b>ORACLE CLOUD VPS CONTROL TOWER</b> 🩺\n"
                     f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
-                    f"🌐 <b>Host:</b> <code>{vps_ip}</code> (Ubuntu Always-Free 24/7)\n"
-                    f"🟢 <b>Live Cloner Stream:</b> <code>kindsync (tmux ACTIVE)</code>\n"
-                    f"💾 <b>Disk Mount (/):</b>\n<code>{disk_summary}</code>\n"
-                    f"⚡ <b>RAM Memory (MB):</b>\n<code>{ram_summary}</code>\n"
-                    f"⏱️ <b>Host Uptime:</b> <code>{uptime_info}</code>\n"
-                    f"🪵 <b>Unrotated Log Size:</b> <code>{log_summary}</code>\n"
+                    f"🌐 <b>Host:</b> <code>{vps_ip}</code> (Ubuntu 24.04 ARM64)\n"
+                    f"💾 <b>Disk (/):</b> <code>{html.escape(disk_summary)}</code>\n"
+                    f"⚡ <b>RAM (MB):</b> <code>{html.escape(ram_summary)}</code>\n"
+                    f"🛡️ <b>Swap (MB):</b> <code>{html.escape(swap_summary)}</code>\n"
+                    f"⏱️ <b>Uptime:</b> <code>{html.escape(uptime_info)}</code>\n\n"
+                    f"🔧 <b>Systemd Services:</b>\n<pre>{html.escape(svc_info)}</pre>\n"
+                    f"⚙️ <b>Active Python Engines:</b>\n<pre>{html.escape(proc_info[:600])}</pre>\n"
                     f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
                     f"👑 <b>Master Admins:</b> @Kinddoctor4u | @Ammitrajput1"
                 )
@@ -14437,29 +14446,24 @@ class DeviTelegramBot:
             vps_user = os.getenv("ORACLE_VPS_USER", "ubuntu").strip()
 
             try:
-                ssh_cmd = "tmux capture-pane -pt kindsync | tail -n 14"
+                ssh_cmd = "cd ~/TG_KindSync_Pro && tail -n 10 logs/dlq_recovery.log 2>/dev/null || tail -n 10 logs/bot_service.log"
                 proc = await asyncio.create_subprocess_exec(
-                    "ssh", "-o", "StrictHostKeyChecking=no", "-o", "ConnectTimeout=8",
+                    "ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no", "-o", "ConnectTimeout=8",
                     "-i", key_path, f"{vps_user}@{vps_ip}", ssh_cmd,
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE
                 )
-                stdout, stderr = await proc.communicate()
+                stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=15.0)
                 raw_text = stdout.decode("utf-8", errors="replace").strip()
-                cleaned_lines = []
-                for line in raw_text.splitlines():
-                    cleaned = line.strip(" │").strip()
-                    if cleaned and not cleaned.startswith("╰") and not cleaned.startswith("╭") and not cleaned.startswith("──"):
-                        cleaned_lines.append(cleaned)
+                cleaned_lines = [l.strip() for l in raw_text.splitlines() if l.strip()]
 
-                snapshot_text = "\n".join(cleaned_lines[-8:]) if cleaned_lines else "No active output in kindsync session."
+                snapshot_text = "\n".join(cleaned_lines[-8:]) if cleaned_lines else "No active output in logs."
                 live_card = (
-                    f"🎥 <b>ORACLE VPS LIVE CLONER STREAM</b> 🩺\n"
+                    f"🎥 <b>ORACLE VPS LIVE ENGINE STREAM</b> 🩺\n"
                     f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
-                    f"🟢 <b>Status:</b> <code>Streaming 24/7 on Oracle Cloud</code>\n"
-                    f"⚡ <b>Session:</b> <code>kindsync (tmux detached)</code>\n\n"
+                    f"🟢 <b>Status:</b> <code>Running 24/7 on Oracle Cloud (systemd + uvloop)</code>\n\n"
                     f"📜 <b>Live Activity Stream:</b>\n"
-                    f"<pre>{html.escape(snapshot_text)}</pre>\n"
+                    f"<pre>{html.escape(snapshot_text[:1500])}</pre>\n"
                     f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
                     f"👑 <b>Master Admins:</b> @Kinddoctor4u | @Ammitrajput1"
                 )

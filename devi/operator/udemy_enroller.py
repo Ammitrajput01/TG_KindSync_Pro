@@ -994,17 +994,21 @@ def run_udemy_auto_enroll_sync(
         for c in dedup_cands:
             src_counts[c.source] = src_counts.get(c.source, 0) + 1
         src_summary = ", ".join(f"{k}:{v}" for k, v in sorted(src_counts.items())) or "None"
+        life = get_udemy_stats(db_path=db_path)
+        from datetime import datetime, timedelta, timezone
+        ist_next = (datetime.now(timezone.utc) + timedelta(hours=13, minutes=30)).strftime("%d-%b %I:%M %p IST")
+        cb_note = " ⚠️ (Paused early by 429 Circuit Breaker)" if consecutive_throttles >= MAX_CONSECUTIVE_THROTTLES else ""
         msg = (
             f"🎓 <b>Udemy 8h Auto-Enroller Deep Report</b>\n"
             f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
             f"👤 <b>Account:</b> <code>{html.escape(user_info)}</code> | ⏱️ <b>Duration:</b> <code>{dur_str}</code>\n"
-            f"✅ <b>New Enrolled:</b> <code>{len(enrolled_titles)}</code>\n"
-            f"♻️ <b>Already Owned:</b> <code>{owned_cnt}</code>\n"
-            f"⏳ <b>Expired/Paid Skipped:</b> <code>{expired_cnt}</code>\n"
+            f"✅ <b>New Enrolled (This Run):</b> <code>{len(enrolled_titles)}</code>{cb_note}\n"
+            f"♻️ <b>Already Owned:</b> <code>{owned_cnt}</code> | ⏳ <b>Expired/Paid:</b> <code>{expired_cnt}</code>\n"
             f"⚠️ <b>Failed:</b> <code>{failed_cnt}</code> | 🔍 <b>Scanned:</b> <code>{len(dedup_cands)}</code>\n"
-            f"🌐 <b>Sources:</b> <code>{html.escape(src_summary)}</code>\n"
+            f"📊 <b>Lifetime Totals:</b> ✅ <code>{life['total_enrolled']}</code> enrolled | ♻️ <code>{life['total_owned']}</code> owned | 📦 <code>{life['total_tracked']}</code> tracked\n"
+            f"🌐 <b>Sources Scanned:</b> <code>{html.escape(src_summary)}</code>\n"
             f"🧹 <b>Auto-Clean:</b> <code>{prune_info['pruned_rows']} old rows | log_rot={prune_info['log_rotated']}</code>\n"
-            f"⏰ <b>Next Auto-Run:</b> <code>In 8 Hours</code>\n"
+            f"⏰ <b>Next Auto-Run:</b> <code>{ist_next} (Every 8h)</code>\n"
         )
         if sample_list:
             msg += f"\n📚 <b>Newly Added:</b>\n{sample_list}{extra}\n"
