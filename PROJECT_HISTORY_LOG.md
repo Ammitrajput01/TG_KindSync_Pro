@@ -2,6 +2,14 @@
 
 This log permanently documents root causes, architectural patterns, historical bugs, and applied fixes across all systems.
 
+## 📅 Log Entry: Wednesday, 30 December 2026 | 08:55 PM IST
+
+### 157. Fixed Stale Antigravity Quota Radar & Enriched Sentinel System/Udemy/Swap Briefings
+* **Forensic Root Cause**: `C:\Users\Ammit\.gemini\config\scripts\quota_reset_notifier.py` retained expired `2026-12-20` / `2026-12-25` reset timestamps in `quota_state.json`, repeatedly firing stale reset alerts. Meanwhile `devi/sentinel/telemetry_bridge.py`, `devi/sentinel/ai_advisor.py`, and `sentinel_observer.py` omitted Swap, Udemy 8h Auto-Enroller telemetry, and live `tg_kindsync_pro.py` process detection.
+* **Applied Fixes**:
+  - `quota_reset_notifier.py`: Auto-clears expired past reset timestamps and marks `100% READY ✅` so stale Dec 20/25 dates never repeat.
+  - `devi/sentinel/telemetry_bridge.py`, `devi/sentinel/ai_advisor.py`, `sentinel_observer.py`: Added Swap vitals, Udemy 8h Auto-Enroller live stats, and active `tg_kindsync_pro.py` process status to `/status`, Good Morning, and Good Night briefings.
+
 ## 📅 Log Entry: Wednesday, 30 December 2026 | 08:42 PM IST
 
 ### 156. Fixed & Enriched Telegram Status Cards (`/vps`, `/live`, `/allstatus`, `/udemy`, Udemy Deep Report)

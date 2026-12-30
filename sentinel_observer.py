@@ -230,9 +230,12 @@ class TelegramReporter:
                 h_mins = (host_up_sec % 3600) // 60
                 host_up_str = f"{h_days}d {h_hrs}h {h_mins}m"
                 
+                sm = psutil.swap_memory()
+                swap_line = f"**Swap Guard**: `{sm.used/(1024**3):.1f} GB` / `{sm.total/(1024**3):.1f} GB` (`{sm.percent}%`)" if sm.total > 0 else "**Swap Guard**: `0 GB`"
                 hw_lines.extend([
                     f"**Disk Space**: `{disk_used:.1f} GB` used / `{disk_tot:.1f} GB` (`{disk_free:.1f} GB` free - `{du.percent}%`)",
                     f"**RAM Health**: `{ram_used:.1f} GB` used / `{ram_tot:.1f} GB` (`{ram_free:.1f} GB` free - `{vm.percent}%`)",
+                    swap_line,
                     f"**CPU & Host**: `{cpu_p:.1f}%` ({cpu_cnt} cores) · Host Uptime: `{host_up_str}`"
                 ])
             except Exception:

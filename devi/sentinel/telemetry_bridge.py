@@ -143,8 +143,10 @@ def collect_briefing_telemetry(db_path: Path = DB_FILE) -> Dict[str, Any]:
         "eta_str": "N/A",
         "total_forwarded": 0,
         "ram_str": "N/A",
+        "swap_str": "N/A",
         "disk_str": "N/A",
         "cpu_str": "N/A",
+        "udemy_line": "N/A",
     }
 
     # 1. Live engine_telemetry.json (with 30s freshness check)
@@ -204,12 +206,28 @@ def collect_briefing_telemetry(db_path: Path = DB_FILE) -> Dict[str, Any]:
             eta_sec = int((result["pending_files"] * 120.0) / result["current_speed_mb"])
             result["eta_str"] = f"{eta_sec // 3600}h {(eta_sec % 3600) // 60}m"
 
-    # 3. VPS Vitals (Termux-safe)
+    # 3. VPS Vitals (Termux-safe) + Udemy 8h Stats + Active Engine Process Check
     try:
         import psutil
         vm = psutil.virtual_memory()
         result["ram_str"] = f"{(vm.total - vm.available)/(1024**3):.1f}/{vm.total/(1024**3):.1f} GB ({vm.percent:.0f}%)"
+        sm = psutil.swap_memory()
+        if sm.total > 0:
+            result["swap_str"] = f"{sm.used/(1024**3):.1f}/{sm.total/(1024**3):.1f} GB ({sm.percent:.0f}%)"
         result["cpu_str"] = f"{psutil.cpu_percent(interval=0.2):.0f}%"
+        if not result["engine_online"]:
+            for proc in psutil.process_iter(["cmdline"]):
+                cmd_s = " ".join(proc.info.get("cmdline") or [])
+                if "tg_kindsync_pro.py" in cmd_s:
+                    result["engine_online"] = True
+                    result["engine_status"] = "🟢 DLQ/SYNC ACTIVE" if "--dlq" in cmd_s else "🟢 ONLINE"
+                    break
+    except Exception:
+        pass
+    try:
+        from devi.operator.udemy_enroller import get_udemy_stats
+        ust = get_udemy_stats(db_path=db_path)
+        result["udemy_line"] = f"✅ {ust.get('total_enrolled', 0)} enrolled | ♻️ {ust.get('total_owned', 0)} owned | 📦 {ust.get('total_tracked', 0)} tracked"
     except Exception:
         pass
     try:
