@@ -318,34 +318,34 @@ async def start_linked_radar_watchers(
     clients: list = []
     seen_uids: set[int] = set()
 
-    # 1. Linked StringSessions from SQLite (added via Bot OTP login)
-    linked_rows: list[tuple[str, str, str]] = []
+    # 1. Linked StringSessions from SQLite (added via Bot /connect OTP login, Fernet-decrypted)
     try:
-        with get_db_conn(db_path) as conn:
-            linked_rows = conn.execute(
-                "SELECT session_string, COALESCE(username, ''), COALESCE(account_name, '') "
-                "FROM telegram_linked_sessions WHERE is_active = 1 AND session_string != ''"
-            ).fetchall()
-    except sqlite3.Error:
+        from devi.operator.session_vault import get_all_active_linked_sessions, get_user_linked_session
+        for meta in get_all_active_linked_sessions()[:5]:
+            uid_row = int(meta.get("user_id") or 0)
+            s_dec = get_user_linked_session(uid_row) if uid_row else None
+            if not s_dec:
+                continue
+            try:
+                c = TelegramClient(StringSession(s_dec), int(api_id), api_hash)
+                await c.connect()
+                if await c.is_user_authorized():
+                    me = await c.get_me()
+                    uid = int(getattr(me, "id", 0) or 0)
+                    if uid and uid not in seen_uids:
+                        seen_uids.add(uid)
+                        uname = meta.get("username") or getattr(me, "username", "") or ""
+                        aname = meta.get("account_name") or getattr(me, "first_name", "") or str(uid)
+                        lbl = f"@{uname}" if uname else aname
+                        attach_deleted_radar(c, bot_token, hq_chat_id=hq_chat_id, account_label=lbl)
+                        clients.append(c)
+                        logger.info(f"👁️ Multi-Account Deleted Radar attached to linked account: {lbl}")
+                        continue
+                await c.disconnect()
+            except Exception as exc:
+                logger.debug(f"Linked radar watcher skip ({uid_row}): {exc}")
+    except Exception:
         pass
-
-    for s_str, uname, aname in linked_rows[:5]:
-        try:
-            c = TelegramClient(StringSession(s_str), int(api_id), api_hash)
-            await c.connect()
-            if await c.is_user_authorized():
-                me = await c.get_me()
-                uid = int(getattr(me, "id", 0) or 0)
-                if uid and uid not in seen_uids:
-                    seen_uids.add(uid)
-                    lbl = f"@{uname}" if uname else (aname or str(uid))
-                    attach_deleted_radar(c, bot_token, hq_chat_id=hq_chat_id, account_label=lbl)
-                    clients.append(c)
-                    logger.info(f"👁️ Multi-Account Deleted Radar attached to linked account: {lbl}")
-                    continue
-            await c.disconnect()
-        except Exception as exc:
-            logger.debug(f"Linked radar watcher skip: {exc}")
 
     # 2. Secondary local .session files (never touch primary session_forwarder.session)
     base_dir = Path(__file__).resolve().parent.parent.parent
