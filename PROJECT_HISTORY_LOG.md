@@ -2,6 +2,27 @@
 
 This log permanently documents root causes, architectural patterns, historical bugs, and applied fixes across all systems.
 
+## 📅 Log Entry: Wednesday, 30 December 2026 | 06:48 PM IST
+
+### 150. Fixed Repeated Blank Topic Heading Cards in `--dlq` / Forwarder Loop
+* **Forensic Root Cause**: `send_session_headers()` in `tg_kindsync_pro.py` only tracked sent headers in the volatile in-memory `self.session_header_sent` set, and `_defer_headers` only deferred for restricted single-media items. Each ~80-minute DLQ pass reset the in-memory state and posted duplicate `📂 Module / Topic: ...` cards even when topics already had forwarded content or failed/skipped items.
+* **Applied Fix**: Added SQLite-persisted `topic_welcome_headers_sent` table + `forwarded` existence guard inside `send_session_headers()`, and broadened `_defer_headers` to all non-direct single-media items in `tg_kindsync_pro.py`.
+
+## 📅 Log Entry: Wednesday, 30 December 2026 | 05:46 PM IST
+
+### 149. Deep Sidebar & Subfolder Cleanup (`strip_words_backups`, `legacy_batch`, `exports`)
+* **Applied Cleanup**:
+  - Pruned 111 duplicate `strip_words_backup_*.txt` files in `archives/strip_words_backups/` (kept `.gitkeep` + latest `strip_words_backup_Sunday_27-December-2026_11-25PM.txt`).
+  - Removed 30 untracked October `TG_KindSync_Oracle_Friend_Edition_*.zip` duplicates in `tools/legacy_batch/` and 3 older `06-15AM` duplicate exports in `exports/` (kept `ACCURATE` exports), plus `.pytest_cache` dirs.
+
+## 📅 Log Entry: Wednesday, 30 December 2026 | 05:23 PM IST
+
+### 148. Workspace Cleanup & Test Isolation (`TG_KindSync_Pro`)
+* **Applied Cleanup**:
+  - Removed 0-byte/orphan root leftovers (`non_existent_history.sqlite`, `devi_session_vault.sqlite`, `mitm_mcp_traffic.db`), stale Sept/Nov logs (`logs/tg_kind_mode_v14.log`, `logs/study_help_clone.log`), 34 obsolete `scratch/` debug scripts, empty `member_backups/`, and cache dirs (`.pytest_cache`, `.ruff_cache`, `__pycache__`).
+  - Pruned duplicate older zips/backups in `export_backups/`, `archives/`, and `db_backups/` while preserving the latest snapshot in each folder.
+  - Fixed `test_duckdb_vector_scan_ids_fallback` in `tests/test_polyglot_accelerator.py` to use `tmp_path` so pytest no longer creates `non_existent_history.sqlite` in repo root.
+
 ## 📅 Log Entry: Monday, 28 December 2026 | 10:36 PM IST
 
 ### 147. Changed Udemy Auto-Enroller Cadence from 24h to Every 8 Hours

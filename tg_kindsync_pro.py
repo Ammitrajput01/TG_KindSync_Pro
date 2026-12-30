@@ -1493,6 +1493,12 @@ class StateManager:
                 completed_at REAL NOT NULL,
                 PRIMARY KEY (file_path, target_chat, target_topic)
             );
+            CREATE TABLE IF NOT EXISTS topic_welcome_headers_sent (
+                target_chat TEXT NOT NULL,
+                target_topic INTEGER NOT NULL DEFAULT 0,
+                sent_at REAL NOT NULL,
+                PRIMARY KEY (target_chat, target_topic)
+            );
             CREATE TABLE IF NOT EXISTS group_clone_sessions (
                 source_chat TEXT NOT NULL,
                 source_topic INTEGER NOT NULL DEFAULT 0,
@@ -4024,9 +4030,37 @@ class PipelineProcessor:
         if not auto_topic_header:
             return
 
-        route_key = (str(target_chat), int(target_topic or 0))
+        t_chat_s = str(target_chat)
+        t_topic_i = int(target_topic or 0)
+        route_key = (t_chat_s, t_topic_i)
         if route_key in self.session_header_sent:
             return
+
+        # Persistent guard: never re-post Topic Welcome Card if already sent or topic already has forwarded items
+        if getattr(self, "state", None) and getattr(self.state, "db", None):
+            try:
+                async with self.state.db_lock:
+                    cur = await self.state.db.execute(
+                        "SELECT 1 FROM topic_welcome_headers_sent WHERE target_chat=? AND target_topic=? LIMIT 1",
+                        (t_chat_s, t_topic_i),
+                    )
+                    if await cur.fetchone():
+                        self.session_header_sent.add(route_key)
+                        return
+                    cur2 = await self.state.db.execute(
+                        "SELECT 1 FROM forwarded WHERE target_chat=? AND target_topic=? LIMIT 1",
+                        (t_chat_s, t_topic_i),
+                    )
+                    if await cur2.fetchone():
+                        await self.state.db.execute(
+                            "INSERT OR IGNORE INTO topic_welcome_headers_sent (target_chat, target_topic, sent_at) VALUES (?, ?, ?)",
+                            (t_chat_s, t_topic_i, time.time()),
+                        )
+                        await self.state.db.commit()
+                        self.session_header_sent.add(route_key)
+                        return
+            except Exception as _hdr_db_err:
+                logger.debug(f"Topic header DB check note: {_hdr_db_err}")
 
         self.session_header_sent.add(route_key)
         resolved_topic = await self.resolve_topic_id(target_chat, target_topic, client)
@@ -4069,6 +4103,16 @@ class PipelineProcessor:
                 timeout=35.0
             )
             self.log(f"[bold green]✨ Topic Welcome Card Posted:[/] [yellow]{topic_clean}[/]")
+            if getattr(self, "state", None) and getattr(self.state, "db", None):
+                try:
+                    async with self.state.db_lock:
+                        await self.state.db.execute(
+                            "INSERT OR IGNORE INTO topic_welcome_headers_sent (target_chat, target_topic, sent_at) VALUES (?, ?, ?)",
+                            (t_chat_s, t_topic_i, time.time()),
+                        )
+                        await self.state.db.commit()
+                except Exception:
+                    pass
             await asyncio.sleep(0.5)
         except Exception as e:
             self.log(f"[yellow]⚠️ Topic Welcome Card Skip:[/] {e}")
@@ -4207,13 +4251,14 @@ class PipelineProcessor:
 
         silent_mode = os.getenv("SILENT_MODE", "false").strip().lower() in ("true", "1", "yes")
 
-        # Defer topic headers for restricted single-media items until stream_media succeeds (prevents orphan headings on failed files)
+        # Defer topic headers for single-media items until upload/stream succeeds (prevents orphan headings on failed DLQ items)
         _is_single_media = (
             len(active_messages) == 1
             and getattr(active_messages[0], "media", None) is not None
             and (hasattr(active_messages[0].media, "document") or hasattr(active_messages[0].media, "photo"))
         )
-        _defer_headers = _is_single_media and (str(source_chat) in self._restricted_channels)
+        attempt_direct = getattr(self.cfg, "direct_forward", False) and str(source_chat) not in self._restricted_channels and not resolved_topic
+        _defer_headers = _is_single_media and (not attempt_direct)
         if not _defer_headers:
             # Post topic sequence headers (Welcome -> Topic Card -> Let's Start) before first material item
             await self.send_session_headers(source_chat, source_topic, target_chat, target_topic, client)
@@ -4222,8 +4267,6 @@ class PipelineProcessor:
 
         success_flag = False
         direct_forward_success = False
-        # Direct forward bypass for forum topics: Telethon forward_messages lacks topic thread support
-        attempt_direct = getattr(self.cfg, "direct_forward", False) and str(source_chat) not in self._restricted_channels and not resolved_topic
 
         if attempt_direct and client != primary_client:
             try:
