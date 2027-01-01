@@ -155,8 +155,17 @@ class DashboardAuthManager:
         try:
             self.db_file.parent.mkdir(parents=True, exist_ok=True)
             if not self.db_file.exists():
+                env_pw = os.getenv("DASHBOARD_ADMIN_PASSWORD", "").strip()
+                if env_pw:
+                    init_pw = env_pw
+                else:
+                    init_pw = secrets.token_urlsafe(12)
+                    logger.warning(
+                        "[DashboardAuth] DASHBOARD_ADMIN_PASSWORD not set — generated one-time bootstrap password "
+                        f"for 'Amit': {init_pw} (set DASHBOARD_ADMIN_PASSWORD in .env and rotate after login)."
+                    )
                 salt = secrets.token_hex(16)
-                admin_hash = self._hash_pbkdf2("Amit@123", salt)
+                admin_hash = self._hash_pbkdf2(init_pw, salt)
                 initial_data = {
                     "users": {
                         "Amit": {
@@ -428,11 +437,10 @@ class TelegramWebLoginManager:
         api_id = os.getenv("API_ID")
         api_hash = os.getenv("API_HASH")
 
-        # Robust fallback to official credentials if missing or unconfigured
         if not api_id or not str(api_id).strip() or str(api_id).strip() in ("0", "2040"):
-            api_id = 36193727
+            return {"success": False, "ok": False, "error": "API_ID is not configured in environment."}
         if not api_hash or not str(api_hash).strip() or "hash" in str(api_hash).lower():
-            api_hash = "fef19b9b1434a3e66b009fd31053200b"
+            return {"success": False, "ok": False, "error": "API_HASH is not configured in environment."}
 
         try:
             api_id = int(api_id)
@@ -563,12 +571,14 @@ class TelegramWebLoginManager:
         except ImportError:
             return {"success": False, "ok": False, "error": "Telethon is not installed"}
 
-        api_id = os.getenv("API_ID") or 36193727
-        api_hash = os.getenv("API_HASH") or "fef19b9b1434a3e66b009fd31053200b"
+        api_id_raw = os.getenv("API_ID", "").strip()
+        api_hash = os.getenv("API_HASH", "").strip()
+        if not api_id_raw or not api_hash or "hash" in api_hash.lower():
+            return {"success": False, "ok": False, "error": "API_ID/API_HASH not configured in environment."}
         try:
-            api_id = int(api_id)
-        except Exception:
-            api_id = 36193727
+            api_id = int(api_id_raw)
+        except ValueError:
+            return {"success": False, "ok": False, "error": "Invalid API_ID in environment."}
 
         try:
             temp_client = TelegramClient(StringSession(raw_session_str.strip()), api_id, api_hash)
@@ -1566,6 +1576,7 @@ class DashboardServer:
                     CREATE TABLE IF NOT EXISTS telegram_forward_routes (
                         id INTEGER PRIMARY KEY AUTOINCREMENT,
                         source_chat_id INTEGER,
+                        source_topic_id INTEGER DEFAULT 0,
                         target_chat_id INTEGER,
                         target_topic_id INTEGER DEFAULT 0,
                         media_filter TEXT DEFAULT 'all',
@@ -1575,8 +1586,8 @@ class DashboardServer:
                     )
                 """)
                 cur = conn.execute("""
-                    INSERT INTO telegram_forward_routes (source_chat_id, target_chat_id, target_topic_id, media_filter, strip_links, is_active)
-                    VALUES (?, ?, ?, ?, ?, 1)
+                    INSERT INTO telegram_forward_routes (source_chat_id, source_topic_id, target_chat_id, target_topic_id, media_filter, strip_links, is_active)
+                    VALUES (?, 0, ?, ?, ?, ?, 1)
                 """, (src_chat, tgt_chat, tgt_topic, media_filter, 1 if strip_links else 0))
                 conn.commit()
                 return cur.lastrowid
@@ -1998,15 +2009,38 @@ class DashboardServer:
         return request.query.get("token", "")
 
     @web.middleware
+    async def _gzip_middleware(self, request, handler):
+        resp = await handler(request)
+        if (
+            "gzip" in request.headers.get("Accept-Encoding", "")
+            and not isinstance(resp, web.WebSocketResponse)
+            and hasattr(resp, "enable_compression")
+            and resp.content_type in ("text/html", "text/css", "application/javascript", "application/json", "image/svg+xml")
+            and "Content-Encoding" not in resp.headers
+        ):
+            try:
+                resp.enable_compression()
+            except Exception:
+                pass
+        return resp
+
+    @web.middleware
+    async def _security_headers_middleware(self, request, handler):
+        resp = await handler(request)
+        resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+        resp.headers.setdefault("Referrer-Policy", "same-origin")
+        resp.headers.setdefault("Content-Security-Policy", "frame-ancestors 'self' https://web.telegram.org")
+        return resp
+
+    @web.middleware
     async def _auth_middleware(self, request, handler):
         path = request.path
         if request.method == "OPTIONS":
             return await handler(request)
         public_paths = {
-            "/", "/index.html", "/manifest.json",
+            "/", "/index.html", "/manifest.json", "/sw.js", "/api/healthz",
             "/api/auth/login", "/api/auth/local_unlock", "/api/auth/logout",
             "/api/auth/me", "/api/auth/telegram_webapp",
-            "/api/status", "/api/system/telemetry", "/api/polyglot/status", "/api/kinddoc/telemetry",
         }
         if path in public_paths or path.startswith("/static/"):
             return await handler(request)
@@ -2023,7 +2057,9 @@ class DashboardServer:
                 "/api/stash/flush", "/api/backup",
                 "/api/observer/delete_insights", "/api/observer/trigger_scan",
                 "/api/dismiss_insight", "/api/settings",
-                "/api/devi/hunt", "/api/devi/adapt", "/api/notifications/test",
+                "/api/devi/hunt", "/api/devi/adapt", "/api/devi/chat", "/api/devi/council",
+                "/api/enroller/run", "/api/games/scan", "/api/edu/scan", "/api/storage/prune",
+                "/api/notifications/test",
             )
             if any(path.startswith(p) for p in admin_only_prefixes) and session_user.get("role") not in ("admin", "super_admin"):
                 return web.json_response({"success": False, "error": "Forbidden: admin role required"}, status=403)
@@ -2968,57 +3004,73 @@ class DashboardServer:
     # TELEGRAM MINI APP (TMA 2.0) BIOMETRIC / USER AUTH
     # =========================================================================
 
+    async def handle_api_healthz(self, request):
+        return web.json_response({"ok": True})
+
+    async def handle_sw_js(self, request):
+        sw_file = BASE_DIR / "web" / "static" / "sw.js"
+        if sw_file.is_file():
+            return web.FileResponse(sw_file, headers={"Content-Type": "application/javascript", "Service-Worker-Allowed": "/"})
+        return web.Response(status=404, text="// sw.js missing")
+
+    async def handle_api_enroller_status(self, request):
+        from devi.operator.udemy_enroller import get_udemy_stats
+        return web.json_response({"success": True, "udemy": await asyncio.to_thread(get_udemy_stats)})
+
+    async def handle_api_enroller_run(self, request):
+        from devi.operator.udemy_enroller import run_udemy_auto_enroll_async
+        res = await run_udemy_auto_enroll_async(max_enrollments=25, notify_telegram=True)
+        return web.json_response({"success": bool(res.get("ok")), "result": res})
+
+    async def handle_api_games_status(self, request):
+        from devi.operator.game_radar import get_game_radar_stats
+        from devi.operator.steam_enroller import get_asf_ipc_status
+        g_stats = await asyncio.to_thread(get_game_radar_stats)
+        asf = await asyncio.to_thread(get_asf_ipc_status)
+        return web.json_response({"success": True, "games": g_stats, "asf_ipc": asf})
+
+    async def handle_api_games_scan(self, request):
+        from devi.operator.game_radar import run_game_radar_async
+        res = await run_game_radar_async(notify_telegram=True)
+        return web.json_response({"success": bool(res.get("ok")), "result": res})
+
+    async def handle_api_edu_status(self, request):
+        from devi.operator.edu_deals_radar import get_edu_radar_stats
+        return web.json_response({"success": True, "edu": await asyncio.to_thread(get_edu_radar_stats)})
+
+    async def handle_api_edu_scan(self, request):
+        from devi.operator.edu_deals_radar import run_edu_deals_radar_async
+        res = await run_edu_deals_radar_async()
+        return web.json_response({"success": bool(res.get("ok")), "result": res})
+
+    async def handle_api_storage_status(self, request):
+        from devi.sentinel.storage_sentinel import audit_storage
+        return web.json_response({"success": True, "storage": await asyncio.to_thread(audit_storage)})
+
+    async def handle_api_storage_prune(self, request):
+        from devi.sentinel.storage_sentinel import prune_safe_artifacts
+        return web.json_response({"success": True, "result": await asyncio.to_thread(prune_safe_artifacts)})
+
     async def handle_api_auth_telegram_webapp(self, request):
         try:
-            import hmac
-            import urllib.parse
+            from devi.operator.tma.tma_auth import is_master_admin, verify_tma_init_data
             data = await request.json()
             init_data = data.get("initData", "").strip()
             bot_token = os.getenv("DEVI_TELEGRAM_BOT_TOKEN", "").strip()
 
-            user_info = None
-            if init_data and bot_token:
-                try:
-                    parsed = dict(urllib.parse.parse_qsl(init_data, keep_blank_values=True))
-                    received_hash = parsed.pop("hash", None)
-                    if received_hash:
-                        data_check_str = "\n".join(f"{k}={v}" for k, v in sorted(parsed.items()))
-                        secret_key = hmac.new(b"WebAppData", bot_token.encode("utf-8"), hashlib.sha256).digest()
-                        computed_hash = hmac.new(secret_key, data_check_str.encode("utf-8"), hashlib.sha256).hexdigest()
-                        if hmac.compare_digest(computed_hash, received_hash):
-                            auth_date_raw = parsed.get("auth_date")
-                            try:
-                                auth_age = time.time() - int(auth_date_raw or 0)
-                            except (TypeError, ValueError):
-                                auth_age = 999999999
-                            if auth_age < 0 or auth_age > 86400:
-                                return web.json_response({
-                                    "success": False,
-                                    "error": "Telegram WebApp session expired (auth_date > 24h). Please reopen Mini App."
-                                }, status=403)
-                            user_raw = parsed.get("user")
-                            if user_raw:
-                                user_info = json.loads(user_raw)
-                except Exception as ex:
-                    logger.warning(f"[TMA Auth] Cryptographic validation error: {ex}")
-
-            if not user_info:
-                return web.json_response({
-                    "success": False,
-                    "error": "Cryptographic signature validation failed. Untrusted or forged Telegram WebApp token."
-                }, status=403)
+            ok, user_info, reason = verify_tma_init_data(init_data, bot_token, max_age_sec=86400)
+            if not ok or not user_info:
+                return web.json_response({"success": False, "error": reason}, status=403)
 
             tg_id = int(user_info.get("id", 0))
-            tg_u = str(user_info.get("username", "")).lower()
-            is_master = tg_id in (1553619403, 759038032) or tg_u in ("kinddoctor4u", "ammitrajput1")
-            if is_master:
+            tg_u = str(user_info.get("username", "")).strip()
+            if is_master_admin(tg_id):
                 sess = self.auth_mgr.create_local_session(username=f"Dr. Amit (@{tg_u or 'MasterAdmin'})", role="admin")
                 return web.json_response({"success": True, "session": sess, "admin": True})
-            else:
-                return web.json_response({
-                    "success": False,
-                    "error": "Unauthorized Telegram account. The Web Cockpit is strictly restricted to Master Admin Dr. Amit (@Kinddoctor4u & @Ammitrajput1)."
-                }, status=403)
+            return web.json_response({
+                "success": False,
+                "error": "Unauthorized Telegram account. The Web Cockpit is strictly restricted to Master Admin Dr. Amit (@Kinddoctor4u & @Ammitrajput1).",
+            }, status=403)
         except Exception as e:
             return web.json_response({"success": False, "error": str(e)}, status=400)
 
@@ -3245,7 +3297,7 @@ class DashboardServer:
         print(f" [★] Authentication: PBKDF2-HMAC-SHA256 (100k rounds)\n")
 
         if HAS_AIOHTTP:
-            self.app = web.Application(middlewares=[self._auth_middleware])
+            self.app = web.Application(middlewares=[self._gzip_middleware, self._security_headers_middleware, self._auth_middleware])
             # Register static assets folder for decoupled CSS, JS & media
             static_dir = BASE_DIR / "web" / "static"
             if static_dir.exists():
@@ -3254,6 +3306,16 @@ class DashboardServer:
             self.app.router.add_get("/", self.handle_index)
             self.app.router.add_get("/index.html", self.handle_index)
             self.app.router.add_get("/manifest.json", self.handle_manifest)
+            self.app.router.add_get("/sw.js", self.handle_sw_js)
+            self.app.router.add_get("/api/healthz", self.handle_api_healthz)
+            self.app.router.add_get("/api/enroller/status", self.handle_api_enroller_status)
+            self.app.router.add_post("/api/enroller/run", self.handle_api_enroller_run)
+            self.app.router.add_get("/api/games/status", self.handle_api_games_status)
+            self.app.router.add_post("/api/games/scan", self.handle_api_games_scan)
+            self.app.router.add_get("/api/edu/status", self.handle_api_edu_status)
+            self.app.router.add_post("/api/edu/scan", self.handle_api_edu_scan)
+            self.app.router.add_get("/api/storage/status", self.handle_api_storage_status)
+            self.app.router.add_post("/api/storage/prune", self.handle_api_storage_prune)
             self.app.router.add_get("/api/status", self.handle_api_status)
             self.app.router.add_get("/api/kinddoc/telemetry", self.handle_api_kinddoc_telemetry)
             self.app.router.add_get("/api/polyglot/status", self.handle_api_polyglot_status)
@@ -3290,7 +3352,6 @@ class DashboardServer:
             self.app.router.add_get("/api/devi/status", self.handle_api_devi_status)
             self.app.router.add_post("/api/devi/hunt", self.handle_api_devi_hunt)
             self.app.router.add_post("/api/devi/adapt", self.handle_api_devi_adapt)
-            self.app.router.add_get("/api/devi/adapt", self.handle_api_devi_adapt)
             self.app.router.add_post("/api/devi/chat", self.handle_api_devi_chat)
             self.app.router.add_post("/api/devi/council", self.handle_api_devi_council)
             self.app.router.add_get("/api/diagnostic_analyze", self.handle_api_diagnostic_analyze)

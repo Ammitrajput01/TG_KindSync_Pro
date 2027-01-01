@@ -82,15 +82,34 @@ def perform_git_update() -> bool:
 
 def apply_zip_update(zip_path: Path) -> bool:
     print(f"[*] Unpacking updates from {zip_path.name}...")
+    base_resolved = BASE_DIR.resolve()
+    protected_suffixes = (
+        ".session", ".session-wal", ".session-shm", ".session-journal",
+        ".sqlite", ".sqlite-wal", ".sqlite-shm", ".sqlite-journal",
+        ".db", ".db-wal", ".db-shm", ".key", ".pem", ".ppk",
+    )
     try:
-        with zipfile.ZipFile(zip_path, 'r') as zf:
+        with zipfile.ZipFile(zip_path, "r") as zf:
             for member in zf.namelist():
-                # Prevent overwriting protected user credentials or databases
-                first_part = member.split('/')[0].split('\\')[0]
-                if first_part in PROTECTED_PATHS or member.endswith('.session') or member.endswith('.sqlite') or member == ".env":
+                norm_member = member.replace("\\", "/").lstrip("/")
+                if not norm_member or ".." in Path(norm_member).parts:
                     continue
-                target_path = BASE_DIR / member
-                if member.endswith('/'):
+                target_path = (base_resolved / norm_member).resolve()
+                if not target_path.is_relative_to(base_resolved):
+                    print(f"[!] Blocked unsafe ZIP entry: {member}")
+                    continue
+                rel_parts = target_path.relative_to(base_resolved).parts
+                if not rel_parts:
+                    continue
+                first_part = rel_parts[0]
+                if (
+                    first_part in PROTECTED_PATHS
+                    or target_path.name.lower() in (".env", "dashboard_users.json", "cookies.txt")
+                    or target_path.name.lower().startswith(".env.")
+                    or target_path.name.lower().endswith(protected_suffixes)
+                ):
+                    continue
+                if member.endswith("/"):
                     target_path.mkdir(parents=True, exist_ok=True)
                 else:
                     target_path.parent.mkdir(parents=True, exist_ok=True)

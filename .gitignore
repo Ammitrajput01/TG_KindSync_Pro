@@ -133,11 +133,15 @@ dmypy.json
 # Telegram session files & sensitive databases
 *.session
 *.session-journal
+*.session-wal
+*.session-shm
 *.sqlite
 *.sqlite-wal
 *.sqlite-shm
+*.sqlite-journal
 *.sqlite3
 *.db
+*.db-journal
 *.lock
 engine.lock
 engine_control.json
@@ -190,6 +194,7 @@ data/telegram_accounts_cache.json
 data/sessions/
 data/sessions_backup/
 data/keys/
+data/kind_doctor_browser_profile/
 *.session_string
 scratch/
 cookies.txt

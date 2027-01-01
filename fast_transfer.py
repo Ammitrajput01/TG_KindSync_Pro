@@ -550,7 +550,13 @@ async def fast_download(
                     await r
     finally:
         if owns_handle:
+            out_f.flush()
             out_f.close()
+
+    if size and size > 0 and downloaded_bytes < size:
+        raise IOError(
+            f"Incomplete parallel download detected: got {downloaded_bytes} bytes, expected {size} bytes."
+        )
 
     return str(destination) if isinstance(destination, (str, Path)) else destination
 

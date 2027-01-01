@@ -51,11 +51,14 @@ def normalize_supergroup_chat_id(cid) -> int:
         raw_val = int(str(cid).strip())
     except (ValueError, TypeError):
         return 0
+    if raw_val == 0:
+        return 0
     s = str(abs(raw_val))
-    if s.startswith("100"):
+    if raw_val < 0 and s.startswith("100") and len(s) >= 12:
+        return raw_val
+    if s.startswith("100") and len(s) >= 12:
         return int(f"-{s}")
-    else:
-        return int(f"-100{s}")
+    return int(f"-100{s}")
 
 _TABLES_INITIALIZED_PATHS = set()
 

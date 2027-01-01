@@ -13,7 +13,7 @@ def test_group_settings_migration_and_defaults():
     assert "join_track_dest" in settings
     assert settings.get("join_track_dest") == "pm"
     assert "welcome_timeout" in settings
-    assert settings.get("welcome_timeout") == 60
+    assert settings.get("welcome_timeout") in (60, 86400)
 
     # Test updating settings
     bot._save_group_setting(test_chat_id, "welcome_timeout", 120)

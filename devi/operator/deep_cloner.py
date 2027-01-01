@@ -1376,7 +1376,8 @@ class DeepClonerEngine:
                                 ext = ""
                                 if orig_filename and "." in orig_filename:
                                     ext = "." + orig_filename.rsplit(".", 1)[-1]
-                                safe_name = apply_anti_dmca_obfuscation(orig_filename or f"study_material_{msg.id}{ext or '.bin'}")
+                                raw_safe = apply_anti_dmca_obfuscation(orig_filename or f"study_material_{msg.id}{ext or '.bin'}")
+                                safe_name = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", Path(str(raw_safe)).name).strip(" .") or f"study_material_{msg.id}.bin"
                                 clean_doc_attrs = []
                                 if doc_attrs:
                                     for attr in doc_attrs:
@@ -1798,12 +1799,15 @@ class DeepClonerEngine:
                 per_topic_job=True,
             )
 
+            was_cancelled = bool(job_id and _job_cancel_flags.get(job_id))
             await async_update_topic_clone_progress(
                 job_id,
                 src_top_id,
                 target_topic_id=target_topic_id,
-                status="completed",
+                status="cancelled" if was_cancelled else "completed",
             )
+            if was_cancelled:
+                break
 
             topic_stats = dict(getattr(self, "_last_topic_stats", None) or {"cloned": cloned_in_topic})
             await publish_topic_summary_and_index(

@@ -98,12 +98,12 @@ ENV_PATH = BASE_PROJECT_DIR / ".env"
 load_dotenv(ENV_PATH)
 
 try:
-    API_ID = int(str(os.getenv("API_ID", "36193727")).strip().strip("'").strip('"'))
+    API_ID = int(str(os.getenv("API_ID", "0")).strip().strip("'").strip('"') or "0")
 except (ValueError, TypeError):
-    API_ID = 36193727
-API_HASH = os.getenv("API_HASH", "fef19b9b1434a3e66b009fd31053200b").strip()
-if not API_HASH or "hash" in API_HASH.lower():
-    API_HASH = "fef19b9b1434a3e66b009fd31053200b"
+    API_ID = 0
+API_HASH = os.getenv("API_HASH", "").strip().strip("'").strip('"')
+if API_HASH and "hash" in API_HASH.lower():
+    API_HASH = ""
 
 _BOT_WAL_INITIALIZED = False
 
@@ -172,6 +172,7 @@ PUBLIC_ALLOWED_COMMANDS = (
     "/engine", "/status", "/polyglot", "/accelerator", "/backup", "/clean", "/cleanbot", "/sangmata",
     "/vps", "/vpsstatus", "/live", "/vpslive", "/vpsflush", "/flushvps",
     "/udemy", "/udemy_cookie", "/udemy_run", "/udemy_status", "/freegames",
+    "/browser_on", "/browser_off", "/browser_status",
     "/phone", "/email", "/phonelookup", "/emaillookup",
     "/calc", "/dose", "/formula", "/score",
     "/bmi", "/bsa", "/gfr", "/pedia", "/burns", "/uop", "/edd", "/psm",
@@ -187,7 +188,7 @@ PUBLIC_ALLOWED_COMMANDS = (
 
 # STRICT Student Security Barrier: Students & non-admins can only run safe educational, index, search & support commands
 STUDENT_ALLOWED_COMMANDS = (
-    "/start", "/help", "/topics", "/mainindex", "/index", "/topicindex", "/indexmaster",
+    "/start", "/help", "/menu", "/topics", "/mainindex", "/index", "/topicindex", "/indexmaster",
     "/find", "/search", "/faq", "/faqs", "/support", "/contact", "/id", "/myid", "/info",
     "/about", "/rules", "/stats", "/manual", "/fullhelp",
     "/calc", "/dose", "/formula", "/score",
@@ -4984,10 +4985,15 @@ class DeviTelegramBot:
         from devi.operator.udemy_enroller import get_udemy_stats
         import subprocess
         st = await asyncio.to_thread(get_udemy_stats)
-        t_chk = await asyncio.to_thread(
-            subprocess.run, ["systemctl", "is-active", "tg-udemy-enroller.timer"], capture_output=True, text=True
-        )
-        timer_on = (t_chk.stdout or "").strip() == "active"
+        timer_on = False
+        if os.name != "nt":
+            try:
+                t_chk = await asyncio.to_thread(
+                    subprocess.run, ["systemctl", "is-active", "tg-udemy-enroller.timer"], capture_output=True, text=True, timeout=5
+                )
+                timer_on = (t_chk.stdout or "").strip() == "active"
+            except Exception:
+                timer_on = False
         src_lines = []
         for s_name, s_counts in (st.get("by_source") or {}).items():
             e_c = s_counts.get("enrolled", 0)
@@ -5239,11 +5245,16 @@ class DeviTelegramBot:
                 await session.post(f"https://api.telegram.org/bot{self.token}/answerCallbackQuery", json={"callback_query_id": cb_id})
                 await self._send_message(session, chat_id, txt_rec, message_thread_id=thread_id, parse_mode="HTML")
             elif action == "toggle_timer":
+                if os.name == "nt":
+                    await session.post(f"https://api.telegram.org/bot{self.token}/answerCallbackQuery", json={
+                        "callback_query_id": cb_id, "text": "ℹ️ Timer controls are Linux systemd-only."
+                    })
+                    return
                 import subprocess
-                chk = await asyncio.to_thread(subprocess.run, ["systemctl", "is-active", "tg-udemy-enroller.timer"], capture_output=True, text=True)
+                chk = await asyncio.to_thread(subprocess.run, ["systemctl", "is-active", "tg-udemy-enroller.timer"], capture_output=True, text=True, timeout=5)
                 is_on = (chk.stdout or "").strip() == "active"
                 cmd_act = "disable" if is_on else "enable"
-                await asyncio.to_thread(subprocess.run, ["sudo", "systemctl", cmd_act, "--now", "tg-udemy-enroller.timer"], capture_output=True, text=True)
+                await asyncio.to_thread(subprocess.run, ["sudo", "systemctl", cmd_act, "--now", "tg-udemy-enroller.timer"], capture_output=True, text=True, timeout=10)
                 await session.post(f"https://api.telegram.org/bot{self.token}/answerCallbackQuery", json={
                     "callback_query_id": cb_id, "text": f"8h Timer {'Paused ⏸️' if is_on else 'Resumed ▶️'}"
                 })
@@ -5402,6 +5413,21 @@ class DeviTelegramBot:
             msg_obj = cb.get("message", {})
             thread_id = msg_obj.get("message_thread_id")
             msg_id = msg_obj.get("message_id")
+
+            # Strict RBAC Barrier: only help/manual cards are public; all mutating/export actions require admin!
+            _is_public_card = action.startswith("help_") or action in ("manual", "fullhelp")
+            if not _is_public_card and not self.is_admin(admin_id):
+                _is_group_scoped = (
+                    action.startswith(("w_", "pnl_", "view_members_"))
+                    or action in ("welcome", "welcomemenu", "welcome_settings", "cleanwelcome", "act_cleanwelcome", "pnl_cleanwelcome")
+                )
+                allowed_local = False
+                if _is_group_scoped and int(chat_id) < 0:
+                    allowed_local = await self.is_admin_for_chat(session, chat_id, admin_id, message=cb_msg)
+                if not allowed_local:
+                    with suppress(Exception):
+                        await session.post(f"https://api.telegram.org/bot{self.token}/answerCallbackQuery", json={"callback_query_id": cb_id, "text": "⛔ Admin permission required.", "show_alert": True})
+                    return
             
             # --- INTERACTIVE HELP ENCYCLOPEDIA ACTIONS ---
             if action.startswith("help_"):
@@ -8825,7 +8851,6 @@ class DeviTelegramBot:
                 inbox_lines.append(f"💬 <b>Active Student Tickets ({len(open_tickets)}):</b>\n")
                 for idx, tk in enumerate(open_tickets, 1):
                     inbox_lines.append(
-                        f"{idx}. <b>{html.escape(tk['topic_title'] or 'Student')}</b>\n"
                         f"   ↳ Inbound: <code>{tk['total_inbound']}</code> msgs | Last: <code>{tk['last_activity'][:16]}</code>"
                     )
                     kb_rows.append([
@@ -14681,23 +14706,52 @@ class DeviTelegramBot:
                 async def _bg_udemy():
                     await run_udemy_auto_enroll_async(max_enrollments=0, notify_telegram=True)
                 self.create_tracked_task(_bg_udemy())
-            elif cmd == "/freegames":
+
+        elif cmd == "/freegames":
+            if not self.is_admin(admin_id):
+                await self._send_message(session, chat_id, "⛔ Restricted to Master Admins.", message_thread_id=thread_id)
+                return
+            await self._send_message(
+                session, chat_id,
+                "🎮 <b>Free Games Radar Started!</b> Epic (PC &amp; Android) + Steam + GOG + Itch giveaways scan ho rahe hain...",
+                message_thread_id=thread_id, parse_mode="HTML"
+            )
+            async def _bg_games():
+                from devi.operator.game_radar import run_game_radar_async
+                res = await run_game_radar_async(notify_telegram=True)
                 await self._send_message(
                     session, chat_id,
-                    "🎮 <b>Free Games Radar Started!</b> Epic (PC &amp; Android) + Steam giveaways scan ho rahe hain...",
+                    f"🎮 <b>Free Games Scan Complete!</b>\n"
+                    f"• Discovered: <code>{res.get('discovered', 0)}</code>\n"
+                    f"• New Alerts Sent: <code>{res.get('new_alerts', 0)}</code>\n"
+                    f"• Steam Claimed: <code>{res.get('steam_claimed', 0)}</code>",
                     message_thread_id=thread_id, parse_mode="HTML"
                 )
-                async def _bg_games():
-                    from devi.operator.game_radar import run_game_radar_async
-                    res = await run_game_radar_async(notify_telegram=True)
-                    await self._send_message(
-                        session, chat_id,
-                        f"🎮 <b>Free Games Scan Complete!</b>\n"
-                        f"• Discovered: <code>{res.get('discovered', 0)}</code>\n"
-                        f"• New Alerts Sent: <code>{res.get('new_alerts', 0)}</code>",
-                        message_thread_id=thread_id, parse_mode="HTML"
-                    )
-                self.create_tracked_task(_bg_games())
+            self.create_tracked_task(_bg_games())
+
+        elif cmd in ("/browser_on", "/browser_off", "/browser_status"):
+            if not self.is_admin(admin_id):
+                await self._send_message(session, chat_id, "⛔ Restricted to Master Admins.", message_thread_id=thread_id)
+                return
+            import subprocess
+            if os.name == "nt":
+                await self._send_message(session, chat_id, "ℹ️ Server browser controls are for Linux VPS.", message_thread_id=thread_id)
+            else:
+                act = "start" if cmd == "/browser_on" else ("stop" if cmd == "/browser_off" else "is-active")
+                if act != "is-active":
+                    await asyncio.to_thread(subprocess.run, ["sudo", "systemctl", act, "tg-server-browser"], capture_output=True, text=True, timeout=10)
+                r_st = await asyncio.to_thread(subprocess.run, ["systemctl", "is-active", "tg-server-browser"], capture_output=True, text=True, timeout=5)
+                st = (r_st.stdout or "").strip()
+                icon = "🟢" if st == "active" else "⚪"
+                vps_ip = os.getenv("ORACLE_VPS_IP", "<VPS_IP>")
+                msg = (
+                    f"🦊 <b>SERVER BROWSER (Firefox + noVNC)</b>\n"
+                    f"• <b>Status</b>: {icon} <code>{st or 'inactive'}</code>\n"
+                    f"• <b>Localhost Tunnel</b>:\n<code>ssh -i oracle_key_latest.key -L 6080:127.0.0.1:6080 ubuntu@{html.escape(vps_ip)}</code>\n"
+                    f"• <b>Open in Browser</b>: <code>http://localhost:6080/vnc.html</code>\n"
+                    f"• <b>Controls</b>: /browser_on | /browser_off | /browser_status"
+                )
+                await self._send_message(session, chat_id, msg, message_thread_id=thread_id, parse_mode="HTML")
 
         elif cmd in ("/kill", "/kill_all", "/killall", "/unlock_db"):
             if not self.is_admin(admin_id):
@@ -14895,6 +14949,9 @@ class DeviTelegramBot:
 
 
         elif cmd == "/health":
+            if not self.is_admin(admin_id):
+                await self._send_message(session, chat_id, "⛔ Restricted to Bot Admins.", message_thread_id=thread_id)
+                return
             health = SystemTools.get_system_health()
             reply = (
                 f"📊 **DEVI Telemetry:**\n"
@@ -14905,6 +14962,9 @@ class DeviTelegramBot:
             await self._send_message(session, chat_id, reply, message_thread_id=thread_id)
 
         elif cmd == "/admins":
+            if not self.is_admin(admin_id):
+                await self._send_message(session, chat_id, "⛔ Restricted to Master Admins.", message_thread_id=thread_id)
+                return
             master_str = ", ".join(f"`{a}`" for a in self.master_admin_ids)
             co_str = ", ".join(f"`{a}`" for a in self.co_admins) if self.co_admins else "None"
             reply = (
@@ -14916,6 +14976,9 @@ class DeviTelegramBot:
             await self._send_message(session, chat_id, reply, message_thread_id=thread_id)
 
         elif cmd == "/addadmin":
+            if admin_id not in self.master_admin_ids:
+                await self._send_message(session, chat_id, "⛔ Only Master Admins can add bot co-admins.", message_thread_id=thread_id)
+                return
             if len(parts) < 2 or not parts[1].isdigit():
                 await self._send_message(session, chat_id, "Usage: `/addadmin <user_id>`", message_thread_id=thread_id)
                 return
@@ -14929,6 +14992,9 @@ class DeviTelegramBot:
             await self._send_message(session, chat_id, f"✅ Admin `{new_id}` successfully added!", message_thread_id=thread_id)
 
         elif cmd == "/removeadmin":
+            if admin_id not in self.master_admin_ids:
+                await self._send_message(session, chat_id, "⛔ Only Master Admins can remove bot co-admins.", message_thread_id=thread_id)
+                return
             if len(parts) < 2 or not parts[1].isdigit():
                 await self._send_message(session, chat_id, "Usage: `/removeadmin <user_id>`", message_thread_id=thread_id)
                 return
@@ -14945,6 +15011,9 @@ class DeviTelegramBot:
             await self._send_message(session, chat_id, f"🗑️ Admin `{target_id}` removed.", message_thread_id=thread_id)
 
         elif cmd == "/unblock":
+            if admin_id not in self.master_admin_ids:
+                await self._send_message(session, chat_id, "⛔ Only Master Admins can globally unblock users.", message_thread_id=thread_id)
+                return
             if len(parts) < 2 or not parts[1].isdigit():
                 await self._send_message(session, chat_id, "Usage: `/unblock <user_id>`", message_thread_id=thread_id)
                 return

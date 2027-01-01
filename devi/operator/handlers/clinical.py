@@ -22,8 +22,8 @@ async def handle_clinical_commands(bot, session, chat_id: int, admin_id: int, te
         calc_args = parts[1:]
 
     def _clean_num(val_str: Any) -> float:
-        cleaned = re.sub(r'[^\d\.]', '', str(val_str).replace(',', '.'))
-        return float(cleaned) if cleaned else 0.0
+        m = re.search(r"-?\d+(?:\.\d+)?", str(val_str).replace(",", "."))
+        return float(m.group(0)) if m else 0.0
 
     # A. MASTER CLINICAL MENU
     if sub_cmd in ("menu", "help", "?", "calchelp", "dosehelp", "scorehelp", "clinicalhelp"):
@@ -63,13 +63,13 @@ async def handle_clinical_commands(bot, session, chat_id: int, admin_id: int, te
             "💡 *Tip: Direct commands work anywhere, e.g. `/bmi 70 175` ya `/gfr 55 70 1.2 m`*"
         )
         await bot._send_message(session, chat_id, menu_card, message_thread_id=thread_id)
-        return
+        return True
 
     # B. BMI & BODY COMPOSITION
     if sub_cmd == "bmi":
         if len(calc_args) < 2:
             await bot._send_message(session, chat_id, "Usage: `/bmi <weight_kg> <height_cm>`\nExample: `/bmi 70kg 175cm`", message_thread_id=thread_id)
-            return
+            return True
         try:
             wt, ht = _clean_num(calc_args[0]), _clean_num(calc_args[1])
             if wt <= 0 or ht <= 0:
@@ -89,13 +89,13 @@ async def handle_clinical_commands(bot, session, chat_id: int, admin_id: int, te
             await bot._send_message(session, chat_id, card, message_thread_id=thread_id)
         except Exception:
             await bot._send_message(session, chat_id, "⚠️ Invalid input numbers. Example: `/bmi 70kg 175cm`", message_thread_id=thread_id)
-        return
+        return True
 
     # C. BSA (BODY SURFACE AREA)
     if sub_cmd == "bsa":
         if len(calc_args) < 2:
             await bot._send_message(session, chat_id, "Usage: `/bsa <height_cm> <weight_kg>`\nExample: `/bsa 175cm 70kg`", message_thread_id=thread_id)
-            return
+            return True
         try:
             ht, wt = _clean_num(calc_args[0]), _clean_num(calc_args[1])
             if ht <= 0 or wt <= 0:
@@ -112,15 +112,17 @@ async def handle_clinical_commands(bot, session, chat_id: int, admin_id: int, te
             await bot._send_message(session, chat_id, card, message_thread_id=thread_id)
         except Exception:
             await bot._send_message(session, chat_id, "⚠️ Invalid input numbers. Example: `/bsa 175cm 70kg`", message_thread_id=thread_id)
-        return
+        return True
 
     # D. BURNS (PARKLAND RESUSCITATION)
     if sub_cmd == "burns":
         if len(calc_args) < 2:
             await bot._send_message(session, chat_id, "Usage: `/burns <weight_kg> <tbsa_percent>`\nExample: `/burns 70 30`", message_thread_id=thread_id)
-            return
+            return True
         try:
             wt, tbsa = _clean_num(calc_args[0]), _clean_num(calc_args[1])
+            if wt <= 0 or tbsa <= 0 or tbsa > 100:
+                raise ValueError("Weight must be >0 and TBSA 1-100%")
             total_rl = 4.0 * wt * tbsa
             first_8h = total_rl / 2.0
             next_16h = total_rl / 2.0
@@ -142,16 +144,18 @@ async def handle_clinical_commands(bot, session, chat_id: int, admin_id: int, te
             )
             await bot._send_message(session, chat_id, card, message_thread_id=thread_id)
         except Exception:
-            await bot._send_message(session, chat_id, "⚠️ Invalid burn parameters. Example: `/burns 70 30`", message_thread_id=thread_id)
-        return
+            await bot._send_message(session, chat_id, "⚠️ Invalid burn parameters (wt > 0, TBSA 1–100%). Example: `/burns 70 30`", message_thread_id=thread_id)
+        return True
 
     # E. GCS (GLASGOW COMA SCALE)
     if sub_cmd == "gcs":
         if len(calc_args) < 3:
             await bot._send_message(session, chat_id, "Usage: `/gcs <E:1-4> <V:1-5> <M:1-6>`\nExample: `/gcs 4 5 6`", message_thread_id=thread_id)
-            return
+            return True
         try:
             e, v, m = int(_clean_num(calc_args[0])), int(_clean_num(calc_args[1])), int(_clean_num(calc_args[2]))
+            if not (1 <= e <= 4 and 1 <= v <= 5 and 1 <= m <= 6):
+                raise ValueError("GCS bounds E:1-4, V:1-5, M:1-6")
             total_gcs = e + v + m
             if total_gcs <= 8:
                 severity = "🚨 Severe Brain Injury (GCS ≤ 8: Intubate!)"
@@ -169,8 +173,8 @@ async def handle_clinical_commands(bot, session, chat_id: int, admin_id: int, te
             )
             await bot._send_message(session, chat_id, card, message_thread_id=thread_id)
         except Exception:
-            await bot._send_message(session, chat_id, "⚠️ Invalid GCS numbers. Example: `/gcs 4 5 6`", message_thread_id=thread_id)
-        return
+            await bot._send_message(session, chat_id, "⚠️ Invalid GCS bounds (E:1–4, V:1–5, M:1–6). Example: `/gcs 4 5 6`", message_thread_id=thread_id)
+        return True
 
     # Fallback to general clinical calculator routing in bot if specific formula
     return None

@@ -16,9 +16,10 @@ async def handle_start_or_menu(bot, session, chat_id: int, admin_id: int, text: 
         subcat = parts[1].lower().strip()
         card_text, kb = bot._build_interactive_help_card(subcat, is_admin=bot.is_admin(admin_id))
         await bot._send_message(session, chat_id, card_text, reply_markup=kb, message_thread_id=thread_id, parse_mode="HTML")
-        return
+        return True
 
     await bot._render_main_menu(session, chat_id, admin_id, thread_id=thread_id)
+    return True
 
 async def handle_support(bot, session, chat_id: int, admin_id: int, text: str, message: Optional[dict], parts: List[str]):
     thread_id = message.get("message_thread_id") if message else None
@@ -33,6 +34,7 @@ async def handle_support(bot, session, chat_id: int, admin_id: int, text: str, m
         f"• Kisi phone number ya external application ki zaroorat nahi hai! 🤍"
     )
     await bot._send_message(session, chat_id, support_card, message_thread_id=thread_id)
+    return True
 
 async def handle_id(bot, session, chat_id: int, admin_id: int, text: str, message: Optional[dict], parts: List[str]):
     thread_id = message.get("message_thread_id") if message else None
@@ -43,15 +45,17 @@ async def handle_id(bot, session, chat_id: int, admin_id: int, text: str, messag
     ]
     if reply_to and reply_to.get("from"):
         target_u = reply_to["from"]
-        lines.append(f"• **Target User ID**: `{target_u.get('id')}` ({target_u.get('first_name', 'User')})")
+        safe_name = html.escape(str(target_u.get("first_name", "User")))
+        lines.append(f"• **Target User ID**: `{target_u.get('id')}` ({safe_name})")
         if target_u.get("username"):
-            lines.append(f"• **Target Username**: @{target_u.get('username')}")
+            lines.append(f"• **Target Username**: @{html.escape(str(target_u.get('username')))}")
     
     lines.append(f"• **Your Permanent ID**: `{admin_id}`")
     lines.append(f"• **Current Chat ID**: `{chat_id}`")
     if thread_id:
         lines.append(f"• **Current Topic ID**: `{thread_id}`")
     await bot._send_message(session, chat_id, "\n".join(lines), message_thread_id=thread_id)
+    return True
 
 async def handle_about(bot, session, chat_id: int, admin_id: int, text: str, message: Optional[dict], parts: List[str]):
     thread_id = message.get("message_thread_id") if message else None
@@ -64,6 +68,7 @@ async def handle_about(bot, session, chat_id: int, admin_id: int, text: str, mes
         f"• <b>Engine Status:</b> 24/7 Always-Online Cloud Suite with Polyglot Acceleration."
     )
     await bot._send_message(session, chat_id, about_text, message_thread_id=thread_id, parse_mode="HTML")
+    return True
 
 def register_navigation_handlers(router):
     router.register(["/start", "/help", "/menu", "/mode", "/fullhelp"], handle_start_or_menu, "Main Navigation & Help Menu", "navigation")

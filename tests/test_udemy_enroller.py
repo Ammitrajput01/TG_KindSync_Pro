@@ -26,8 +26,17 @@ def test_parse_udemy_cookie_input_variants():
 
 
 def test_udemy_credentials_encrypted_roundtrip(tmp_path):
+    import sqlite3
     dbp = tmp_path / "udemy_test.sqlite"
     save_udemy_credentials("secret_tok", "secret_cid", "secret_csrf", "Amit Singh", "active", db_path=dbp)
+    conn = sqlite3.connect(dbp)
+    try:
+        raw = conn.execute("SELECT access_token_enc, client_id_enc, csrf_token_enc FROM udemy_auth_config WHERE id=1").fetchone()
+    finally:
+        conn.close()
+    assert raw[0].startswith("gAAAAA") and raw[0] != "secret_tok"
+    assert raw[1].startswith("gAAAAA") and raw[1] != "secret_cid"
+    assert raw[2].startswith("gAAAAA") and raw[2] != "secret_csrf"
     loaded = load_udemy_credentials(db_path=dbp)
     assert loaded["access_token"] == "secret_tok"
     assert loaded["client_id"] == "secret_cid"

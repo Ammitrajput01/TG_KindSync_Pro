@@ -1078,6 +1078,7 @@ async def main():
     # Start Local Web Dashboard on Port 8080 (unless --no-web or tg-dashboard already owns :8080)
     STATE.lan_ip = get_local_lan_ip()
     disable_web = ("--no-web" in sys.argv) or (os.getenv("SENTINEL_DISABLE_WEB", "0").strip().lower() in ("1", "true", "yes"))
+    dashboard = None
     port_in_use = False
     if not disable_web:
         import socket as _sock
@@ -1208,6 +1209,10 @@ async def main():
         await reporter.close()
 
 if __name__ == "__main__":
+    if os.name != "nt":
+        with suppress(ImportError):
+            import uvloop
+            uvloop.install()
     try:
         asyncio.run(main())
     except (KeyboardInterrupt, SystemExit):

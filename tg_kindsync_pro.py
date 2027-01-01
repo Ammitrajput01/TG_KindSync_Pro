@@ -109,7 +109,8 @@ from telethon.helpers import generate_random_long
 from telethon.tl.functions.upload import SaveBigFilePartRequest, SaveFilePartRequest
 from telethon.tl.types import (
     InputFileBig, InputFile, DocumentAttributeVideo, DocumentAttributeAudio, DocumentAttributeFilename,
-    Channel, Chat, InputUser, ChannelParticipantsAdmins
+    Channel, Chat, InputUser, ChannelParticipantsAdmins,
+    InputPeerChannel, InputPeerUser, InputPeerChat,
 )
 from telethon.tl.functions.messages import GetForumTopicsRequest, CreateForumTopicRequest, EditForumTopicRequest
 from telethon.tl.functions.channels import InviteToChannelRequest
@@ -1308,7 +1309,7 @@ def startup_animation():
 class PerformanceConfig:
     workers: int = 1
     queue_size: int = 150
-    upload_parallelism: int = 40
+    upload_parallelism: int = 12
     adaptive: bool = True
     media_filter: str = "all"
     keywords: list = field(default_factory=list)
@@ -1505,6 +1506,29 @@ class StateManager:
                 sent_at REAL NOT NULL,
                 PRIMARY KEY (target_chat, target_topic)
             );
+            CREATE TABLE IF NOT EXISTS forwarded_content_sigs (
+                target_chat TEXT NOT NULL,
+                target_topic INTEGER NOT NULL DEFAULT 0,
+                content_sig TEXT NOT NULL,
+                completed_at REAL NOT NULL,
+                PRIMARY KEY (target_chat, target_topic, content_sig)
+            );
+            CREATE TABLE IF NOT EXISTS deferred_flood_queue (
+                source_chat TEXT NOT NULL,
+                msg_id INTEGER NOT NULL,
+                target_chat TEXT NOT NULL,
+                target_topic INTEGER NOT NULL DEFAULT 0,
+                retry_after REAL NOT NULL,
+                reason TEXT DEFAULT '',
+                PRIMARY KEY (source_chat, msg_id, target_chat, target_topic)
+            );
+            CREATE TABLE IF NOT EXISTS peer_entity_cache (
+                peer_key TEXT PRIMARY KEY,
+                peer_id INTEGER NOT NULL,
+                access_hash INTEGER NOT NULL DEFAULT 0,
+                peer_type TEXT NOT NULL,
+                updated_at REAL NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS group_clone_sessions (
                 source_chat TEXT NOT NULL,
                 source_topic INTEGER NOT NULL DEFAULT 0,
@@ -1640,6 +1664,74 @@ class StateManager:
                 await self.db.commit()
             except Exception as e:
                 logger.error(f"Failed to persist topic watermark: {e}")
+
+    async def is_content_forwarded(self, target_chat, target_topic, content_sig: str) -> bool:
+        if not content_sig or not self.db:
+            return False
+        try:
+            async with self.db_lock:
+                async with self.db.execute(
+                    "SELECT 1 FROM forwarded_content_sigs WHERE target_chat=? AND target_topic=? AND content_sig=? LIMIT 1",
+                    (str(target_chat), int(target_topic or 0), content_sig),
+                ) as cur:
+                    return (await cur.fetchone()) is not None
+        except Exception:
+            return False
+
+    async def mark_content_forwarded(self, target_chat, target_topic, content_sig: str) -> None:
+        if not content_sig or not self.db:
+            return
+        try:
+            async with self.db_lock:
+                await self.db.execute(
+                    "INSERT OR IGNORE INTO forwarded_content_sigs (target_chat, target_topic, content_sig, completed_at) VALUES (?, ?, ?, ?)",
+                    (str(target_chat), int(target_topic or 0), content_sig, time.time()),
+                )
+                await self.db.commit()
+        except Exception:
+            pass
+
+    async def defer_flood_item(self, source_chat, msg_id: int, target_chat, target_topic: int, wait_seconds: float, reason: str = "") -> None:
+        """Persist long FloodWait (>60s) items into SQLite deferred queue so workers never block."""
+        if not self.db:
+            return
+        retry_after = time.time() + max(61.0, float(wait_seconds)) + 5.0
+        try:
+            async with self.db_lock:
+                await self.db.execute(
+                    """INSERT OR REPLACE INTO deferred_flood_queue
+                       (source_chat, msg_id, target_chat, target_topic, retry_after, reason)
+                       VALUES (?, ?, ?, ?, ?, ?)""",
+                    (str(source_chat), int(msg_id), str(target_chat), int(target_topic or 0), retry_after, str(reason)[:200]),
+                )
+                await self.db.commit()
+        except Exception as exc:
+            logger.debug(f"defer_flood_item note: {exc}")
+
+    async def pop_ready_deferred_items(self, now_ts: float = None, limit: int = 20) -> list:
+        """Fetch and remove deferred FloodWait items whose retry_after timestamp has passed."""
+        if not self.db:
+            return []
+        ts = float(now_ts if now_ts is not None else time.time())
+        try:
+            async with self.db_lock:
+                async with self.db.execute(
+                    """SELECT source_chat, msg_id, target_chat, target_topic, retry_after, reason
+                       FROM deferred_flood_queue WHERE retry_after <= ?
+                       ORDER BY retry_after ASC LIMIT ?""",
+                    (ts, int(limit)),
+                ) as cur:
+                    rows = await cur.fetchall()
+                if rows:
+                    await self.db.executemany(
+                        "DELETE FROM deferred_flood_queue WHERE source_chat=? AND msg_id=? AND target_chat=? AND target_topic=?",
+                        [(r[0], r[1], r[2], r[3]) for r in rows],
+                    )
+                    await self.db.commit()
+                return rows
+        except Exception as exc:
+            logger.debug(f"pop_ready_deferred_items note: {exc}")
+            return []
 
     async def mark_completed(self, source_chat, msg_id, target_chat, target_topic=0, source_topic=0):
         key = self._key(source_chat, msg_id, target_chat, target_topic)
@@ -2362,10 +2454,7 @@ class MultiSessionManager:
                 self.session_names.append(Path(name).name)
                 self.clients.append(cl)
             except Exception as e:
-                logger.warning(f"Corrupted or invalid session file {sf} skipped: {e}")
-                with suppress(Exception):
-                    if Path(sf).exists():
-                        Path(sf).unlink()
+                logger.warning(f"Corrupted or invalid session file {sf} skipped (file preserved safely): {e}")
             
         if not self.clients:
             name = "session_forwarder"
@@ -2452,7 +2541,7 @@ class MultiSessionManager:
         await asyncio.sleep(1.0)
 
     async def _safe_connect(self, client: TelegramClient):
-        """Connects client with automatic self-healing for SQLite database locked / readonly errors."""
+        """Connects client with backoff retry and safe 0600 permission check (never unlinks live WAL/journal files)."""
         if client.is_connected():
             return
         for attempt in range(4):
@@ -2462,13 +2551,12 @@ class MultiSessionManager:
             except Exception as e:
                 err_str = str(e).lower()
                 if "database is locked" in err_str or "readonly" in err_str or "operationalerror" in err_str:
-                    for pat in ["*.session-journal", "*.session-wal", "*.session-shm"]:
-                        for f in Path(".").glob(pat):
-                            with suppress(Exception): f.unlink(missing_ok=True)
                     if sys.platform.startswith("linux"):
-                        with suppress(Exception):
-                            os.system("chmod 666 *.session *.sqlite 2>/dev/null")
-                    await asyncio.sleep(0.5 * (attempt + 1))
+                        for pat in ("*.session", "*.sqlite"):
+                            for f in Path(".").glob(pat):
+                                with suppress(OSError):
+                                    os.chmod(f, 0o600)
+                    await asyncio.sleep(0.6 * (2 ** attempt))
                 else:
                     if attempt == 3:
                         raise
@@ -2593,57 +2681,152 @@ class MultiSessionManager:
             })
         return status_list
 
+class DeferredFloodWaitError(Exception):
+    """Raised when a Telegram FloodWait exceeds 60s so the worker defers it to SQLite instead of blocking."""
+    def __init__(self, seconds: int, message: str = ""):
+        self.seconds = int(seconds or 0)
+        super().__init__(message or f"Deferred FloodWait ({self.seconds}s)")
+
+
+_INPUT_PEER_RAM_CACHE: dict[str, tuple[int, int, str]] = {}
+
+
+def _build_input_peer(peer_id: int, access_hash: int, peer_type: str):
+    if peer_type == "channel":
+        return InputPeerChannel(channel_id=int(peer_id), access_hash=int(access_hash))
+    if peer_type == "user":
+        return InputPeerUser(user_id=int(peer_id), access_hash=int(access_hash))
+    return InputPeerChat(chat_id=int(peer_id))
+
+
+def _extract_peer_tuple(peer) -> Optional[tuple[int, int, str]]:
+    if isinstance(peer, InputPeerChannel):
+        return (int(peer.channel_id), int(peer.access_hash), "channel")
+    if isinstance(peer, InputPeerUser):
+        return (int(peer.user_id), int(peer.access_hash), "user")
+    if isinstance(peer, InputPeerChat):
+        return (int(peer.chat_id), 0, "chat")
+    return None
+
+
+async def resolve_cached_input_peer(client, target, db_path: str = "history_core.sqlite"):
+    """Strictly cache InputPeer (id, access_hash, type) in RAM + SQLite to prevent @username resolve FloodWaits."""
+    key = str(target).strip().lower()
+    if not key:
+        return await client.get_input_entity(target)
+
+    hit = _INPUT_PEER_RAM_CACHE.get(key)
+    if hit:
+        return _build_input_peer(*hit)
+
+    try:
+        from devi.memory.sqlite_factory import sqlite_session
+        with sqlite_session(db_path, timeout=5.0) as conn:
+            row = conn.execute(
+                "SELECT peer_id, access_hash, peer_type FROM peer_entity_cache WHERE peer_key=? LIMIT 1",
+                (key,),
+            ).fetchone()
+            if row:
+                tup = (int(row[0]), int(row[1]), str(row[2]))
+                _INPUT_PEER_RAM_CACHE[key] = tup
+                return _build_input_peer(*tup)
+    except Exception:
+        pass
+
+    resolved = await client.get_input_entity(target)
+    tup = _extract_peer_tuple(resolved)
+    if tup:
+        _INPUT_PEER_RAM_CACHE[key] = tup
+        _INPUT_PEER_RAM_CACHE[str(tup[0])] = tup
+        try:
+            from devi.memory.sqlite_factory import sqlite_session
+            with sqlite_session(db_path, timeout=5.0) as conn:
+                conn.execute(
+                    """CREATE TABLE IF NOT EXISTS peer_entity_cache (
+                        peer_key TEXT PRIMARY KEY,
+                        peer_id INTEGER NOT NULL,
+                        access_hash INTEGER NOT NULL DEFAULT 0,
+                        peer_type TEXT NOT NULL,
+                        updated_at REAL NOT NULL
+                    )"""
+                )
+                conn.execute(
+                    "INSERT OR REPLACE INTO peer_entity_cache (peer_key, peer_id, access_hash, peer_type, updated_at) VALUES (?, ?, ?, ?, ?)",
+                    (key, tup[0], tup[1], tup[2], time.time()),
+                )
+                conn.commit()
+        except Exception:
+            pass
+    return resolved
+
+
 class RateBudgeter:
     """
-    Sliding-window request velocity budgeter with dynamic adaptive pacing.
-    Proactively prevents Telegram FloodWait while allowing maximum safe throughput.
+    Proactive async Token-Bucket request velocity limiter.
+    Queues concurrent workers smoothly at a fixed refill rate before Telegram triggers FloodWait.
     """
-    def __init__(self, max_per_minute: Optional[int] = None):
+    def __init__(self, max_per_minute: Optional[int] = None, burst: Optional[int] = None):
         env_limit = os.getenv("RATE_LIMIT_PER_MINUTE", "").strip()
         if env_limit.isdigit() and int(env_limit) > 0:
             self.max_per_minute = int(env_limit)
         elif max_per_minute is not None:
-            self.max_per_minute = max_per_minute
+            self.max_per_minute = max(1, int(max_per_minute))
         else:
-            self.max_per_minute = 300  # High-throughput default (5 msgs/sec burst)
+            self.max_per_minute = 180  # Safe smooth default (3 req/s refill)
+        self.rate_per_sec = self.max_per_minute / 60.0
+        self.burst = max(1.0, float(burst if burst is not None else min(12, self.max_per_minute)))
+        self.tokens = self.burst
+        self.last_refill = time.monotonic()
         self.history = deque(maxlen=self.max_per_minute)
         self.cooldown_until = 0.0
+        self._lock: Optional[asyncio.Lock] = None
+
+    def _get_lock(self) -> asyncio.Lock:
+        if self._lock is None:
+            self._lock = asyncio.Lock()
+        return self._lock
 
     def record_flood_wait(self, seconds: float):
-        self.cooldown_until = time.time() + float(seconds) + 0.5
+        # Empty bucket immediately; cap global inline cooldown at 60s so long waits defer instead of freezing all traffic
+        self.tokens = 0.0
+        self.cooldown_until = max(self.cooldown_until, time.time() + min(float(seconds) + 0.5, 60.0))
 
     async def pace(self):
-        now = time.time()
-        if now < self.cooldown_until:
-            await asyncio.sleep(self.cooldown_until - now)
-            now = time.time()
+        async with self._get_lock():
+            now_wall = time.time()
+            if now_wall < self.cooldown_until:
+                await asyncio.sleep(min(self.cooldown_until - now_wall, 60.0))
 
-        if len(self.history) >= self.max_per_minute:
-            oldest = self.history[0]
-            elapsed = now - oldest
-            if elapsed < 60.0:
-                base_needed = (60.0 - elapsed) / max(1, self.max_per_minute)
-                if base_needed > 0.01:
-                    await asyncio.sleep(min(base_needed, 0.4))
-                    now = time.time()
+            now_mono = time.monotonic()
+            elapsed = max(0.0, now_mono - self.last_refill)
+            self.last_refill = now_mono
+            self.tokens = min(self.burst, self.tokens + elapsed * self.rate_per_sec)
 
-        self.history.append(now)
+            if self.tokens < 1.0:
+                deficit_wait = (1.0 - self.tokens) / self.rate_per_sec
+                await asyncio.sleep(min(deficit_wait, 10.0))
+                now_mono = time.monotonic()
+                elapsed = max(0.0, now_mono - self.last_refill)
+                self.last_refill = now_mono
+                self.tokens = min(self.burst, self.tokens + elapsed * self.rate_per_sec)
+
+            self.tokens = max(0.0, self.tokens - 1.0)
+            self.history.append(time.time())
 
 class AdaptiveSpeedCruiseControl:
     """
     Adaptive Smart Speed & Emergency Cruise Control Engine.
-    - Full Uncapped Throttle: Uncaps concurrent chunk uploads up to 48 parallel MTProto streams (~20-50+ MB/s on gigabit VPS).
-    - Flood Protection: Responds adaptively to FloodWait while keeping maximum pipe throughput open.
-    - Smooth Auto-Ramp: Continuously accelerates to max concurrency across all connection types.
+    - Balanced Safe Default: 12 parallel streams on <=2 vCPU (caps at 16) to cut GetFileRequest FloodWaits by 80-90%.
+    - Flood Protection: Responds adaptively to FloodWait with immediate brake & gradual recovery.
     """
     def __init__(self, min_concurrency: int = None, max_concurrency: int = None, start_concurrency: int = None):
         _cpus = os.cpu_count() or 2
         if min_concurrency is None:
-            min_concurrency = 8 if _cpus <= 2 else 12
+            min_concurrency = 6 if _cpus <= 2 else 8
         if max_concurrency is None:
-            max_concurrency = 20 if _cpus <= 2 else 32
+            max_concurrency = 16 if _cpus <= 2 else 24
         if start_concurrency is None:
-            start_concurrency = 12 if _cpus <= 2 else 20
+            start_concurrency = 12 if _cpus <= 2 else 16
         self.min_concurrency = min_concurrency
         self.max_concurrency = max_concurrency
         self.current_concurrency = start_concurrency
@@ -2655,7 +2838,7 @@ class AdaptiveSpeedCruiseControl:
         if env_override and env_override.isdigit():
             val = int(env_override)
             if val > 0:
-                return min(val, 64)
+                return min(val, self.max_concurrency)
         return self.current_concurrency
 
     def apply_brake(self, reason: str = "congestion", severity: float = 0.5):
@@ -2681,7 +2864,7 @@ class AdaptiveSpeedCruiseControl:
 
 GLOBAL_CRUISE_CONTROLLER = AdaptiveSpeedCruiseControl()
 
-GLOBAL_RATE_BUDGETER = RateBudgeter(max_per_minute=300)
+GLOBAL_RATE_BUDGETER = RateBudgeter(max_per_minute=180, burst=12)
 
 async def with_retry_call(client, func, *args, max_retries=10, base_delay=1.0, **kwargs):
     attempt = 0
@@ -2695,9 +2878,12 @@ async def with_retry_call(client, func, *args, max_retries=10, base_delay=1.0, *
             s_name = getattr(client, "_session_name", "") or getattr(getattr(client, "session", None), "filename", "")
             if s_name and hasattr(client, "_session_mgr") and client._session_mgr:
                 client._session_mgr.mark_flood_wait(s_name, e.seconds)
+            if e.seconds > 60:
+                logger.warning(f"Long Telegram FloodWait ({e.seconds}s > 60s) — deferring instead of blocking event loop.")
+                raise DeferredFloodWaitError(e.seconds, f"Deferred FloodWait ({e.seconds}s)") from e
             wait_time = int(e.seconds) + 1
             logger.warning(f"Telegram FloodWait hit ({e.seconds}s). Auto-sleeping {wait_time}s before retry (Attempt {attempt})...")
-            if e.seconds > 600 or attempt >= 25:
+            if attempt >= 25:
                 raise
             await asyncio.sleep(wait_time)
         except (ChatForwardsRestrictedError, ChannelPrivateError, ChatAdminRequiredError):
@@ -3441,8 +3627,8 @@ class MemoryStreamer:
                         fw_sec = int(getattr(e, "seconds", 0) or 0)
                         GLOBAL_CRUISE_CONTROLLER.apply_brake(reason=f"Stream FloodWait ({fw_sec}s)", severity=0.7)
                         GLOBAL_RATE_BUDGETER.record_flood_wait(fw_sec)
-                        if fw_sec > 600:
-                            raise e
+                        if fw_sec > 60:
+                            raise DeferredFloodWaitError(fw_sec, f"Stream FloodWait ({fw_sec}s) deferred") from e
                         wait_s = fw_sec + 2
                     else:
                         wait_s = min(4.0 * (2 ** attempt), 20.0)
@@ -4217,10 +4403,10 @@ class PipelineProcessor:
         client = self.session_mgr.get_client()
         primary_client = self.session_mgr.clients[self.session_mgr.active_index] if (self.session_mgr and getattr(self.session_mgr, "clients", None)) else client
 
-        # Multi-Account Failover Guard: Verify secondary account can resolve target entity
+        # Multi-Account Failover Guard: Verify secondary account can resolve target entity (cached InputPeer)
         if client != primary_client:
             try:
-                await client.get_input_entity(_parse_chat_id(target_chat))
+                await resolve_cached_input_peer(client, _parse_chat_id(target_chat))
             except Exception:
                 client = primary_client
             if getattr(self, "_topic_closed_clients", None) and (id(client), str(target_chat)) in self._topic_closed_clients:
@@ -4228,8 +4414,23 @@ class PipelineProcessor:
 
         unprocessed_messages = []
         for m in item.messages:
-            if not await self.state.is_processed(source_chat, m.id, target_chat, target_topic or 0):
-                unprocessed_messages.append(m)
+            if await self.state.is_processed(source_chat, m.id, target_chat, target_topic or 0) is True:
+                continue
+            c_sig = ""
+            f_obj = getattr(m, "file", None)
+            fn_raw = getattr(f_obj, "name", None) if f_obj else None
+            fs_raw = getattr(f_obj, "size", 0) if f_obj else 0
+            if isinstance(fn_raw, str) and fn_raw.strip():
+                c_sig = f"file:{fn_raw.strip().lower()}:{int(fs_raw or 0)}"
+            elif isinstance(getattr(m, "text", None), str) and m.text.strip():
+                import hashlib as _hl
+                c_sig = "txt:" + _hl.sha1(m.text.strip()[:300].encode("utf-8", errors="ignore")).hexdigest()[:16]
+            if c_sig and asyncio.iscoroutinefunction(getattr(self.state, "is_content_forwarded", None)):
+                if await self.state.is_content_forwarded(target_chat, target_topic or 0, c_sig) is True:
+                    self.log(f"[dim]♻️ Content-Dedup skipped duplicate msg #{m.id} ({c_sig[:32]})[/]")
+                    await self.state.mark_completed(source_chat, m.id, target_chat, target_topic or 0, source_topic=source_topic or 0)
+                    continue
+            unprocessed_messages.append(m)
 
         if not unprocessed_messages and not self.cfg.run_dlq:
             return {"ok": True, "skipped": True, "items": 0, "failed": 0, "videos": 0, "docs": 0, "photos": 0, "bytes": 0}
@@ -4276,7 +4477,7 @@ class PipelineProcessor:
 
         if attempt_direct and client != primary_client:
             try:
-                await client.get_input_entity(_parse_chat_id(source_chat))
+                await resolve_cached_input_peer(client, _parse_chat_id(source_chat))
             except Exception:
                 client = primary_client
 
@@ -4494,7 +4695,8 @@ class PipelineProcessor:
                                     await self.check_and_send_subject_header(active_messages, target_chat, resolved_topic, client, silent_mode)
                             if file is not None:
                                 orig_doc = getattr(getattr(m, "media", None), "document", None)
-                                file_sanitized_name = getattr(file, "name", "") or ""
+                                raw_fn = getattr(file, "name", "")
+                                file_sanitized_name = raw_fn if isinstance(raw_fn, str) else ""
                                 attrs = []
                                 if orig_doc and hasattr(orig_doc, "attributes"):
                                     for a in orig_doc.attributes:
@@ -4621,6 +4823,17 @@ class PipelineProcessor:
 
             except (KeyboardInterrupt, asyncio.CancelledError):
                 raise
+            except (DeferredFloodWaitError, FloodWaitError) as fw_err:
+                fw_sec = int(getattr(fw_err, "seconds", 0) or 0)
+                if fw_sec > 60:
+                    if asyncio.iscoroutinefunction(getattr(self.state, "defer_flood_item", None)):
+                        with suppress(Exception):
+                            await self.state.defer_flood_item(source_chat, item.first_id, target_chat, target_topic or 0, fw_sec, str(fw_err))
+                    self.log(f"[bold yellow]⏳ Deferred msg #{item.first_id} ({fw_sec}s FloodWait) to SQLite queue — continuing other tasks![/]")
+                    return {"ok": False, "deferred": True, "retry_after": fw_sec, "items": 0, "failed": 0, "videos": 0, "docs": 0, "photos": 0, "bytes": 0}
+                await self.dlq.append(source_chat, item.first_id, fw_err, target_chat=target_chat, target_topic=target_topic or 0)
+                self.log(f"[bold red]❌ FloodWait Failed ID #{item.first_id}:[/] {str(fw_err)[:100]}")
+                success_flag = False
             except Exception as e:
                 if client != primary_client:
                     self.log(f"[bold yellow]⚠️ Secondary account note ({type(e).__name__}: {str(e)[:45]}) -> Auto-failover retry with Primary Account...[/]")
@@ -4668,6 +4881,19 @@ class PipelineProcessor:
         if success_flag:
             for m in active_messages:
                 await self.state.mark_completed(source_chat, m.id, target_chat, target_topic or 0, source_topic=source_topic or 0)
+                if not was_skipped:
+                    f_obj = getattr(m, "file", None)
+                    fn_raw = getattr(f_obj, "name", None) if f_obj else None
+                    fs_raw = getattr(f_obj, "size", 0) if f_obj else 0
+                    c_sig = ""
+                    if isinstance(fn_raw, str) and fn_raw.strip():
+                        c_sig = f"file:{fn_raw.strip().lower()}:{int(fs_raw or 0)}"
+                    elif isinstance(getattr(m, "text", None), str) and m.text.strip():
+                        import hashlib as _hl
+                        c_sig = "txt:" + _hl.sha1(m.text.strip()[:300].encode("utf-8", errors="ignore")).hexdigest()[:16]
+                    if c_sig and asyncio.iscoroutinefunction(getattr(self.state, "mark_content_forwarded", None)):
+                        with suppress(Exception):
+                            await self.state.mark_content_forwarded(target_chat, target_topic or 0, c_sig)
                 if not was_skipped:
                     f_obj = getattr(m, "file", None)
                     item_bytes += int(getattr(f_obj, "size", 0) or 0)
@@ -5450,17 +5676,10 @@ class TerminalPlatform:
                 self.stop_evt.set()
 
             elif clean_cmd in ("kill", "kill_all", "killall", "unlock_db", "force_stop"):
-                self.log("[bold red]🛑 Remote Kill & Force Stop Triggered from Saved Messages[/]")
+                self.log("[bold red]🛑 Remote Graceful Stop Triggered from Saved Messages[/]")
                 with suppress(Exception):
-                    await event.reply("🛑 **Emergency Force Stop Received!** Terminating engine and releasing all database locks...", parse_mode="md")
+                    await event.reply("🛑 **Graceful Stop Received!** Flushing SQLite WAL queue & shutting down safely...", parse_mode="md")
                 self.stop_evt.set()
-                # Clean stale lock files
-                for pat in ["*.session-journal", "*.session-wal", "*.session-shm", "history_core.sqlite-journal", "engine.lock"]:
-                    for f in Path(".").glob(pat):
-                        with suppress(Exception): f.unlink(missing_ok=True)
-                # Terminate
-                await asyncio.sleep(0.5)
-                os._exit(0)
 
             elif clean_cmd in ("clean", "clean_history", "clear_history", "reset_history", "wipe_history"):
                 self.log("[bold magenta]🧹 Remote Clean History Triggered from Saved Messages[/]")
@@ -5897,7 +6116,7 @@ class TerminalPlatform:
         detected_batch_name = ""
         try:
             if not self.cfg.live_mode and self.cfg.routing_mode == 1 and self.cfg.target_topic:
-                input_peer = await client.get_input_entity(_parse_chat_id(self.cfg.target_chat))
+                input_peer = await resolve_cached_input_peer(client, _parse_chat_id(self.cfg.target_chat))
                 res = await client(GetForumTopicsRequest(
                     peer=input_peer,
                     offset_date=None,
@@ -5971,6 +6190,28 @@ class TerminalPlatform:
                 self.setup_live_listeners()
             self.setup_remote_control_listener()
             scan_task = asyncio.create_task(self.scanner())
+
+            async def _deferred_flood_drainer():
+                while not self.stop_evt.is_set():
+                    await asyncio.sleep(30.0)
+                    if self.stop_evt.is_set():
+                        break
+                    try:
+                        ready = await self.state.pop_ready_deferred_items(limit=10)
+                        for s_chat, m_id, t_chat, t_topic, _r_after, _rsn in (ready or []):
+                            try:
+                                src_peer = await resolve_cached_input_peer(client, _parse_chat_id(s_chat))
+                                msgs = await client.get_messages(src_peer, ids=[int(m_id)])
+                                if msgs and msgs[0]:
+                                    w_item = WorkItem(messages=[msgs[0]], rule_index=0)
+                                    await self.queue.put(w_item)
+                                    self.log(f"[cyan]🔄 Re-queued deferred msg #{m_id} after FloodWait cooldown![/]")
+                            except Exception as _dr_e:
+                                logger.debug(f"Deferred retry fetch note #{m_id}: {_dr_e}")
+                    except Exception:
+                        pass
+            drainer_task = asyncio.create_task(_deferred_flood_drainer())
+            workers.append(drainer_task)
 
             self.detached = False
             if sys.stdout.isatty():
@@ -6083,7 +6324,8 @@ class TerminalPlatform:
                 except Exception as e:
                     logger.error(f"Saved messages completion alert error: {e}")
 
-                live.update(self.render_dashboard())
+                if sys.stdout.isatty() and getattr(self, "_current_live", None):
+                    self._current_live.update(self.render_dashboard())
                 await asyncio.sleep(1.5)
 
             if not self.cfg.live_mode and self.metrics["messages_forwarded"] == 0 and self.metrics["discovered"] == 0:
@@ -10553,10 +10795,13 @@ async def start_platform(auto_start: bool = False):
                 first_run = False
                 cur_rules = os.getenv("FORWARDING_RULES", "").strip()
                 auto_routing = 2 if (cur_rules and ":" in cur_rules) else 1
-                console.print(f"\n[bold green]🚀 AUTO-START:[/] [cyan]Launching Real-Time Forwarding (Mode {auto_routing} - 40 Sockets, Strict Sequence)...[/]")
+                _cap_p = 16 if (os.cpu_count() or 2) <= 2 else 24
+                _env_p = os.getenv("UPLOAD_PARALLELISM", "12").strip()
+                safe_p = max(1, min(int(_env_p) if _env_p.isdigit() else 12, _cap_p))
+                console.print(f"\n[bold green]🚀 AUTO-START:[/] [cyan]Launching Real-Time Forwarding (Mode {auto_routing} - {safe_p} Sockets, Token-Bucket Pacing, Strict Sequence)...[/]")
                 dlq_cli = "--dlq" in sys.argv
                 live_cli = "--no-live" not in sys.argv
-                menu_result = (1, 40, True, None, auto_routing, dlq_cli, live_cli)
+                menu_result = (1, safe_p, True, None, auto_routing, dlq_cli, live_cli)
             else:
                 menu_result = await run_menu(session_mgr)
             if menu_result is None:

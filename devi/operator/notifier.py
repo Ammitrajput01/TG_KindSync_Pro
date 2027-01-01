@@ -30,8 +30,9 @@ logger = logging.getLogger("DEVI.Notifier")
 if not logger.handlers:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 
-# Master Admin IDs (Strictly Primary 1: 1553619403, Primary 2: 759038032)
-PRIMARY_ADMINS = [1553619403, 759038032]
+# Master Admin IDs (reads DEVI_ADMIN_ID override if set; pinned to Dr. Amit's two accounts)
+_env_adm = [int(x.strip()) for x in os.getenv("DEVI_ADMIN_ID", "").split(",") if x.strip().isdigit()]
+PRIMARY_ADMINS = _env_adm if _env_adm else [1553619403, 759038032]
 
 
 class MultiChannelNotifier:
@@ -42,7 +43,8 @@ class MultiChannelNotifier:
         self.phone_number = os.getenv("NOTIFIER_PHONE_NUMBER", "").strip().replace(" ", "").replace("-", "")
         self.whatsapp_apikey = os.getenv("CALLMEBOT_API_KEY", "").strip()
         self.fast2sms_key = os.getenv("FAST2SMS_API_KEY", "").strip()
-        self.ntfy_topic = os.getenv("NTFY_TOPIC", "ammit_kindsync_alerts").strip()
+        # Opt-in only: never publish sensitive alerts to a guessable public ntfy.sh topic by default
+        self.ntfy_topic = os.getenv("NTFY_TOPIC", "").strip()
 
     async def send_all(
         self,
@@ -73,35 +75,32 @@ class MultiChannelNotifier:
             f"{message}\n"
         )
 
-        tasks = [
-            self.send_telegram_alert(full_text),
-            self.send_ntfy_push(title, full_text),
+        named_tasks: list[tuple[str, Any]] = [
+            ("telegram", self.send_telegram_alert(full_text)),
         ]
-        
+        if self.ntfy_topic:
+            named_tasks.append(("ntfy", self.send_ntfy_push(title, full_text)))
         if self.phone_number and self.whatsapp_apikey:
-            tasks.append(self.send_whatsapp_alert(full_text))
-            
+            named_tasks.append(("whatsapp", self.send_whatsapp_alert(full_text)))
         if self.phone_number and self.fast2sms_key:
-            tasks.append(self.send_sms_alert(f"{title}: {message}"))
+            named_tasks.append(("sms", self.send_sms_alert(f"{title}: {message}")))
 
-        res = await asyncio.gather(*tasks, return_exceptions=True)
-        
-        results["telegram"] = res[0] is True
-        results["ntfy"] = res[1] is True
-        if len(tasks) > 2 and self.whatsapp_apikey:
-            results["whatsapp"] = res[2] is True
-        if len(tasks) > 3 and self.fast2sms_key:
-            results["sms"] = res[-1] is True
+        res = await asyncio.gather(*(coro for _, coro in named_tasks), return_exceptions=True)
+        for (name, _), outcome in zip(named_tasks, res):
+            results[name] = outcome is True
+        results.setdefault("ntfy", False)
 
         logger.info(f"[Notifier] Broadcast complete. Results: {results}")
         return results
 
     async def send_telegram_alert(self, text: str) -> bool:
-        """Sends high-priority Telegram alert to Primary Admins with unmuted loud chime."""
+        """Sends high-priority Telegram alert to Primary Admins with HTML escaping & 429 retry."""
         if not self.bot_token:
             logger.warning("[Notifier] No Telegram Bot Token configured.")
             return False
 
+        import html as _html
+        safe_html = _html.escape(str(text))[:4000]
         success = False
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10)) as session:
             for admin_id in PRIMARY_ADMINS:
@@ -109,20 +108,29 @@ class MultiChannelNotifier:
                     url = f"https://api.telegram.org/bot{self.bot_token}/sendMessage"
                     payload = {
                         "chat_id": admin_id,
-                        "text": text,
+                        "text": safe_html,
                         "parse_mode": "HTML",
-                        "disable_notification": False  # Force loud chime notification
+                        "disable_notification": False,
                     }
-                    async with session.post(url, json=payload) as resp:
-                        if resp.status == 200:
-                            success = True
-                            logger.info(f"[Notifier] Telegram alert delivered to Admin {admin_id}")
-                        else:
-                            # Fallback plain text if HTML parsing failed
+                    for _attempt in range(2):
+                        async with session.post(url, json=payload) as resp:
+                            if resp.status == 200:
+                                success = True
+                                logger.info(f"[Notifier] Telegram alert delivered to Admin {admin_id}")
+                                break
+                            if resp.status == 429:
+                                try:
+                                    wait_s = min(int((await resp.json()).get("parameters", {}).get("retry_after", 5)), 30)
+                                except Exception:
+                                    wait_s = 5
+                                await asyncio.sleep(wait_s)
+                                continue
                             payload.pop("parse_mode", None)
+                            payload["text"] = str(text)[:4000]
                             async with session.post(url, json=payload) as resp2:
                                 if resp2.status == 200:
                                     success = True
+                            break
                 except Exception as e:
                     logger.warning(f"[Notifier] Telegram delivery to {admin_id} error: {e}")
         return success

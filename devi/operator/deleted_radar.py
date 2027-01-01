@@ -88,32 +88,27 @@ def record_message(
 
 
 def pop_deleted_records(chat_id: int | None, msg_ids: Iterable[int]) -> list[dict]:
-    """Fetch and remove cached message metadata for deleted message IDs."""
+    """Fetch and remove cached message metadata strictly scoped to chat_id (prevents cross-chat leaks)."""
     ids = [int(m) for m in msg_ids if m is not None]
-    if not ids:
+    if not ids or chat_id is None:
         return []
     ensure_radar_tables()
-    placeholders = ",".join("?" for _ in ids)
+    rows: list = []
+    # Chunk to respect SQLite SQLITE_MAX_VARIABLE_NUMBER (999)
     with get_db_conn() as conn:
-        if chat_id is not None:
-            rows = conn.execute(
-                f"SELECT chat_id, msg_id, sender_id, sender_name, chat_title, text, media_type, created_at "
-                f"FROM deleted_radar_cache WHERE chat_id = ? AND msg_id IN ({placeholders})",
-                [int(chat_id), *ids],
-            ).fetchall()
+        for i in range(0, len(ids), 500):
+            chunk = ids[i : i + 500]
+            placeholders = ",".join("?" for _ in chunk)
+            rows.extend(
+                conn.execute(
+                    f"SELECT chat_id, msg_id, sender_id, sender_name, chat_title, text, media_type, created_at "
+                    f"FROM deleted_radar_cache WHERE chat_id = ? AND msg_id IN ({placeholders})",
+                    [int(chat_id), *chunk],
+                ).fetchall()
+            )
             conn.execute(
                 f"DELETE FROM deleted_radar_cache WHERE chat_id = ? AND msg_id IN ({placeholders})",
-                [int(chat_id), *ids],
-            )
-        else:
-            rows = conn.execute(
-                f"SELECT chat_id, msg_id, sender_id, sender_name, chat_title, text, media_type, created_at "
-                f"FROM deleted_radar_cache WHERE msg_id IN ({placeholders})",
-                ids,
-            ).fetchall()
-            conn.execute(
-                f"DELETE FROM deleted_radar_cache WHERE msg_id IN ({placeholders})",
-                ids,
+                [int(chat_id), *chunk],
             )
     return [
         {

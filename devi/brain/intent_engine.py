@@ -1,80 +1,82 @@
 """
 DEVI Intent Engine
-Parses user intent, detects commands vs casual talk, and decomposes tasks.
+Parses user intent with word-boundary regexes and negation guards (no substring collisions).
 """
 
-from typing import Dict, Any
+import re
+from typing import Any, Dict
+
+_NEGATION_RE = re.compile(r"\b(?:don't|dont|do not|never|mat|nahi|not)\b", re.IGNORECASE)
+_RESEARCH_RE = re.compile(r"\bresearch\s+(.+)", re.IGNORECASE)
+_FIND_RE = re.compile(r"^(?:find|search\s+file)\s+(.+)", re.IGNORECASE)
+_APPROVE_RE = re.compile(r"^approve\s+(\d+)\b", re.IGNORECASE)
+_REJECT_RE = re.compile(r"^reject\s+(\d+)\b", re.IGNORECASE)
+
+
+def _has_any_word(text: str, words: tuple[str, ...]) -> bool:
+    pattern = r"\b(?:" + "|".join(re.escape(w) for w in words) + r")\b"
+    return bool(re.search(pattern, text, flags=re.IGNORECASE))
+
 
 class IntentEngine:
     def parse_intent(self, user_input: str) -> Dict[str, Any]:
-        text = user_input.strip().lower()
+        raw = (user_input or "").strip()
+        text = raw.lower()
+        negated = bool(_NEGATION_RE.search(text))
 
-        # Check for benchmark / self eval
-        if any(w in text for w in ["benchmark", "self eval", "test yourself", "evaluate yourself", "eval"]):
-            return {"intent": "RUN_BENCHMARK", "raw": user_input}
+        if _has_any_word(text, ("benchmark", "self eval", "test yourself", "evaluate yourself", "eval")):
+            return {"intent": "RUN_BENCHMARK", "raw": raw}
 
-        # Check for research command
-        if text.startswith("research "):
-            topic = user_input[len("research "):].strip()
-            return {"intent": "RESEARCH_TOPIC", "topic": topic}
-        elif "research " in text:
-            # e.g. "devi, research telegram rate limits"
-            parts = user_input.split("research ", 1)
-            return {"intent": "RESEARCH_TOPIC", "topic": parts[1].strip()}
+        m_res = _RESEARCH_RE.search(raw)
+        if m_res:
+            return {"intent": "RESEARCH_TOPIC", "topic": m_res.group(1).strip()}
 
-        # Check for discover skills
-        if any(w in text for w in ["discover skills", "find new skills", "search skills", "learn new"]):
-            return {"intent": "DISCOVER_SKILLS", "raw": user_input}
+        if _has_any_word(text, ("discover skills", "find new skills", "search skills", "learn new")):
+            return {"intent": "DISCOVER_SKILLS", "raw": raw}
 
-        # Check for system health / diagnostics
-        if any(w in text for w in ["health", "ram", "cpu", "memory", "system status", "diagnostics"]):
-            return {"intent": "CHECK_HEALTH", "raw": user_input}
+        if _has_any_word(text, ("health", "ram", "cpu", "memory", "system status", "diagnostics")):
+            return {"intent": "CHECK_HEALTH", "raw": raw}
 
+        if _has_any_word(text, ("logs", "check logs", "errors", "check errors", "check error", "recent errors", "tail log", "kya error", "koi error", "dlq")):
+            return {"intent": "INSPECT_LOGS", "raw": raw}
 
+        m_find = _FIND_RE.match(raw)
+        if m_find:
+            return {"intent": "SEARCH_FILES", "pattern": m_find.group(1).strip()}
 
-        # Check for inspect logs / errors
-        if any(w in text for w in ["logs", "check logs", "errors", "check errors", "check error", "recent errors", "tail log", "kya error", "koi error", "dlq"]):
-            return {"intent": "INSPECT_LOGS", "raw": user_input}
+        if _has_any_word(text, ("skills", "capabilities", "kya kar sakti ho", "what can you do")):
+            return {"intent": "LIST_SKILLS", "raw": raw}
 
-        # Check for search files
-        if text.startswith("find ") or text.startswith("search file "):
-            pattern = user_input.split(" ", 1)[1].strip()
-            return {"intent": "SEARCH_FILES", "pattern": pattern}
+        if _has_any_word(text, ("proposals", "upgrades", "pending upgrades")):
+            return {"intent": "VIEW_PROPOSALS", "raw": raw}
 
-        # Check for skills list
-        if any(w in text for w in ["skills", "capabilities", "kya kar sakti ho", "what can you do"]):
-            return {"intent": "LIST_SKILLS", "raw": user_input}
+        m_app = _APPROVE_RE.match(raw)
+        if m_app:
+            return {"intent": "APPROVE_PROPOSAL", "proposal_id": int(m_app.group(1))}
 
-        # Check for proposals
-        if any(w in text for w in ["proposals", "upgrades", "pending upgrades"]):
-            return {"intent": "VIEW_PROPOSALS", "raw": user_input}
+        m_rej = _REJECT_RE.match(raw)
+        if m_rej:
+            return {"intent": "REJECT_PROPOSAL", "proposal_id": int(m_rej.group(1))}
 
-        if text.startswith("approve "):
-            try:
-                pid = int(text.split("approve ")[1].strip())
-                return {"intent": "APPROVE_PROPOSAL", "proposal_id": pid}
-            except ValueError:
-                pass
+        if not negated and _has_any_word(text, (
+            "kill", "killall", "kill all", "kill python", "force stop", "stop all",
+            "unlock db", "database lock", "database is locked", "db unlock",
+            "kill karo", "band karo", "process kill", "stuck ho gya", "stuck ho gaya", "terminate",
+        )):
+            return {"intent": "KILL_PROCESSES", "raw": raw, "requires_confirm": True}
 
-        if text.startswith("reject "):
-            try:
-                pid = int(text.split("reject ")[1].strip())
-                return {"intent": "REJECT_PROPOSAL", "proposal_id": pid}
-            except ValueError:
-                pass
+        if not negated and _has_any_word(text, (
+            "clean history", "clear history", "reset history", "wipe history", "purge history",
+            "delete history", "history clean", "history clear", "history delete",
+            "history saaf", "history reset", "history mita", "history wipe", "saaf karo history",
+        )):
+            return {"intent": "CLEAN_HISTORY", "raw": raw, "requires_confirm": True}
 
-        # Check for kill processes / terminate / unlock database
-        if any(w in text for w in ["kill", "killall", "kill all", "kill python", "force stop", "stop all", "unlock db", "database lock", "database is locked", "db unlock", "kill karo", "band karo", "process kill", "stuck ho gya", "stuck ho gaya", "terminate"]):
-            return {"intent": "KILL_PROCESSES", "raw": user_input}
+        if _has_any_word(text, (
+            "status", "level", "autonomy", "speed", "velocity", "progress", "forwarding",
+            "kya ho rha", "kya ho raha", "kya chal rha", "kya chal raha",
+            "kaisa chal", "kaisi chal", "update", "kya update", "sab theek",
+        )):
+            return {"intent": "SHOW_STATUS", "raw": raw}
 
-        # Check for clean history / reset forwarding records
-        if any(w in text for w in ["clean history", "clear history", "reset history", "wipe history", "purge history", "delete history", "history clean", "history clear", "history delete", "history saaf", "history reset", "history mita", "history wipe", "saaf karo history"]):
-            return {"intent": "CLEAN_HISTORY", "raw": user_input}
-
-        # Check for status / speed / progress / kya ho rha hai
-        if any(w in text for w in ["status", "level", "autonomy", "speed", "velocity", "progress", "forwarding", "kya ho rha", "kya ho raha", "kya chal rha", "kya chal raha", "kaisa chal", "kaisi chal", "update", "kya update", "sab theek"]):
-            return {"intent": "SHOW_STATUS", "raw": user_input}
-
-        # Default is dialogue / chat
-        return {"intent": "CONVERSATION", "raw": user_input}
-
+        return {"intent": "CONVERSATION", "raw": raw}

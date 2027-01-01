@@ -23,7 +23,8 @@ from web_dashboard import (
 from devi.sentinel.telemetry_bridge import ObserverState
 
 
-def test_auth_manager_lifecycle(tmp_path):
+def test_auth_manager_lifecycle(tmp_path, monkeypatch):
+    monkeypatch.setenv("DASHBOARD_ADMIN_PASSWORD", "Amit@123")
     auth_db = tmp_path / "test_users.json"
     auth = DashboardAuthManager(db_file=auth_db)
     

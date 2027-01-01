@@ -56,11 +56,15 @@
                     'terminal': 'Live Terminal & Log Stream',
                     'dlq': 'Dead Letter Queue (Lossless Inspection)',
                     'research': 'Sentinel Observer Intelligence Studio',
-                    'security': 'Access Control & Master Account'
+                    'security': 'Access Control & Master Account',
+                    'enrollers': 'Freebies, Games & Courses Hub'
                 };
                 breadcrumb.textContent = labels[viewName] || (viewName.charAt(0).toUpperCase() + viewName.slice(1));
             }
 
+            if (viewName === 'enrollers') {
+                loadEnrollersHub();
+            }
             if (viewName === 'clinical') {
                 initClinicalStudio();
             } else if (viewName === 'operations') {
@@ -574,12 +578,21 @@
             }
         }
 
-        function handleLogout() {
+        async function handleLogout() {
+            const tok = localStorage.getItem('ks_session_token');
+            if (tok) {
+                try {
+                    await fetch('/api/auth/logout', {
+                        method: 'POST',
+                        headers: { 'Authorization': `Bearer ${tok}` }
+                    });
+                } catch (e) {}
+            }
             localStorage.removeItem('ks_session_token');
             const gate = document.getElementById('auth-login-gate');
             if (gate) gate.style.display = 'flex';
             currentUser = null;
-            showToast("Session locked. Please log in again.", "info");
+            showToast("Session revoked & locked. Please log in again.", "info");
         }
 
         // Modals
@@ -1068,11 +1081,6 @@
                 }
             });
             playAudioFeedback('click');
-        }
-
-        function escapeHtml(str) {
-            if (!str) return '';
-            return str.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
         }
 
         // --- 360° LIVE PIPELINE DIAGNOSTIC ANALYZER & SMART REFRESH ---
@@ -1736,7 +1744,7 @@
                         councilBubble.className = 'chat-msg assistant';
                         councilBubble.style.borderLeft = '3px solid #8B5CF6';
                         councilBubble.innerHTML = `
-                            <div style="font-weight: 700; color: #C084FC; margin-bottom: 6px;">🏛️ Sovereign AI Council Consensus (${(data.participants || []).join(' &bull; ')}):</div>
+                            <div style="font-weight: 700; color: #C084FC; margin-bottom: 6px;">🏛️ Sovereign AI Council Consensus (${(data.participants || []).map(p => escapeHtml(p)).join(' &bull; ')}):</div>
                             <div>${escapeHtml(data.consensus)}</div>
                         `;
                         thread.appendChild(councilBubble);
@@ -2108,7 +2116,7 @@
                         <td><span class="pill ${u.role === 'admin' ? 'pill-success' : 'pill-neutral'}">${escapeHtml(u.role)}</span></td>
                         <td class="tabular">${escapeHtml(u.created_at || '2026-09-18')}</td>
                         <td>
-                            ${u.username !== 'Amit' ? `<button class="btn btn-ghost btn-sm" style="color: var(--accent-danger);" onclick="deleteUser('${u.username}')">Remove</button>` : `<span style="color: var(--text-muted);">Root Admin</span>`}
+                            ${u.username !== 'Amit' ? `<button class="btn btn-ghost btn-sm" style="color: var(--accent-danger);" data-username="${escapeHtml(u.username)}" onclick="deleteUser(this.dataset.username)">Remove</button>` : `<span style="color: var(--text-muted);">Root Admin</span>`}
                         </td>
                     `;
                     tbody.appendChild(row);
@@ -3415,7 +3423,7 @@
                                 Source: <span style="color: #38BDF8; font-family: monospace;">${r.source_chat_id}</span> ➔ Target: <span style="color: #34D399; font-family: monospace;">${r.target_chat_id}</span>
                             </div>
                             <div style="font-size: 11px; color: var(--text-tertiary); margin-top: 2px;">
-                                Topic ID: #${r.target_topic_id || 0} · Filter: ${r.media_filter || 'all'} · Strip Links: ${r.strip_links ? 'Yes' : 'No'}
+                                Topic ID: #${escapeHtml(r.target_topic_id || 0)} · Filter: ${escapeHtml(r.media_filter || 'all')} · Strip Links: ${r.strip_links ? 'Yes' : 'No'}
                             </div>
                         </div>
                     </div>
@@ -3621,15 +3629,15 @@
         }
 
         // --- Live Terminal Stream Manager ---
+        let terminalPingTimer = null;
         function initTerminalStream() {
-            if (terminalWs && terminalWs.readyState === WebSocket.OPEN) return;
+            if (terminalWs && (terminalWs.readyState === WebSocket.OPEN || terminalWs.readyState === WebSocket.CONNECTING)) return;
             try {
                 const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
                 const tok = localStorage.getItem('ks_session_token') || '';
                 const wsUrl = `${proto}//${window.location.host}/ws/terminal_logs${tok ? '?token=' + encodeURIComponent(tok) : ''}`;
                 terminalWs = new WebSocket(wsUrl);
 
-                let terminalPingTimer = null;
                 terminalWs.onopen = () => {
                     const pill = document.getElementById('terminal-status-pill');
                     if (pill) {
@@ -3701,9 +3709,9 @@
                 const color = levelColors[log.level] || '#9CA3AF';
                 return `
                     <div style="display: flex; gap: 8px; margin-bottom: 4px; align-items: baseline; word-break: break-all;">
-                        <span style="color: #6B7280; flex-shrink: 0;">[${log.time}]</span>
-                        <span style="color: #818CF8; font-weight: 600; flex-shrink: 0;">[${(log.source || 'SYS').toUpperCase()}]</span>
-                        <span style="color: ${color}; font-weight: 700; flex-shrink: 0; min-width: 60px;">${log.level}</span>
+                        <span style="color: #6B7280; flex-shrink: 0;">[${escapeHtml(log.time)}]</span>
+                        <span style="color: #818CF8; font-weight: 600; flex-shrink: 0;">[${escapeHtml((log.source || 'SYS').toUpperCase())}]</span>
+                        <span style="color: ${color}; font-weight: 700; flex-shrink: 0; min-width: 60px;">${escapeHtml(log.level)}</span>
                         <span style="color: #E5E7EB;">${escapeHtml(log.message)}</span>
                     </div>
                 `;
@@ -4212,11 +4220,11 @@
                 container.innerHTML = activeStripRules.map(r => `
                     <span class="strip-badge-item">
                         <span>${escapeHtml(r)}</span>
-                        <span class="strip-badge-delete" onclick="handleDeleteStripWordWeb('${encodeURIComponent(r)}')" title="Delete this rule">&times;</span>
+                        <span class="strip-badge-delete" data-rule="${escapeHtml(encodeURIComponent(r))}" onclick="handleDeleteStripWordWeb(this.dataset.rule)" title="Delete this rule">&times;</span>
                     </span>
                 `).join('');
             } catch(e) {
-                container.innerHTML = `<span style="color: #EF4444; font-size: 12px;">Error loading strip rules: ${e.message}</span>`;
+                container.innerHTML = `<span style="color: #EF4444; font-size: 12px;">Error loading strip rules: ${escapeHtml(e.message)}</span>`;
             }
         }
 
@@ -4541,26 +4549,125 @@
             } catch (e) {}
         }
 
-        // Initialize App
+        // --- HUB 9: Freebies, Games, Medical CME, Books & Storage Sentinel ---
+        function _hubAuthHeaders() {
+            const tok = localStorage.getItem('ks_session_token') || '';
+            return tok ? { 'Authorization': `Bearer ${tok}`, 'Content-Type': 'application/json' } : { 'Content-Type': 'application/json' };
+        }
+
+        async function loadEnrollersHub() {
+            if (!localStorage.getItem('ks_session_token')) return;
+            const hdr = _hubAuthHeaders();
+            try {
+                const [uRes, gRes, eRes, sRes] = await Promise.all([
+                    fetch('/api/enroller/status', { headers: hdr }),
+                    fetch('/api/games/status', { headers: hdr }),
+                    fetch('/api/edu/status', { headers: hdr }),
+                    fetch('/api/storage/status', { headers: hdr }),
+                ]);
+                if (uRes.ok) {
+                    const ud = (await uRes.json()).udemy || {};
+                    const stEl = document.getElementById('hub9-udemy-status');
+                    if (stEl) {
+                        stEl.textContent = (ud.status || 'missing').toUpperCase();
+                        stEl.className = `pill ${ud.status === 'active' ? 'pill-success' : 'pill-neutral'}`;
+                    }
+                    const uBody = document.getElementById('hub9-udemy-stats');
+                    if (uBody) {
+                        uBody.innerHTML = `Account: <strong>${escapeHtml(ud.account_name || 'Not Linked')}</strong><br>Enrolled: <strong>${escapeHtml(ud.total_enrolled || 0)}</strong> · Owned: ${escapeHtml(ud.total_owned || 0)} · Tracked: ${escapeHtml(ud.total_tracked || 0)}`;
+                    }
+                }
+                if (gRes.ok) {
+                    const gd = await gRes.json();
+                    const gm = gd.games || {};
+                    const asf = gd.asf_ipc || {};
+                    const aEl = document.getElementById('hub9-asf-status');
+                    if (aEl) {
+                        aEl.textContent = asf.online ? `ASF ONLINE (${escapeHtml(asf.memory_mb || '?')} MB)` : 'ASF OFFLINE';
+                        aEl.className = `pill ${asf.online ? 'pill-success' : 'pill-neutral'}`;
+                    }
+                    const gBody = document.getElementById('hub9-games-stats');
+                    if (gBody) {
+                        gBody.innerHTML = `Tracked: <strong>${escapeHtml(gm.total_tracked || 0)}</strong> · Claimed: <strong>${escapeHtml(gm.total_claimed || 0)}</strong> (+${escapeHtml(gm.today_claimed || 0)} today)<br>Steam: <strong>${escapeHtml(gm.steam_account || 'Not Linked')}</strong> · Epic: <strong>${escapeHtml(gm.epic_account || 'Not Linked')}</strong>`;
+                    }
+                }
+                if (eRes.ok) {
+                    const ed = (await eRes.json()).edu || {};
+                    const eBody = document.getElementById('hub9-edu-stats');
+                    if (eBody) {
+                        eBody.innerHTML = `Tracked: <strong>${escapeHtml(ed.total_tracked || 0)}</strong><br>Categories: ${escapeHtml(JSON.stringify(ed.by_category || {}))}`;
+                    }
+                    const topEl = document.getElementById('hub9-top-items');
+                    const tops = ed.top_items || [];
+                    if (topEl) {
+                        topEl.innerHTML = tops.length === 0
+                            ? 'No ranked items yet — click <strong>Scan Edu &amp; Books</strong> above.'
+                            : tops.map(it => {
+                                const safeUrl = /^https?:\/\//i.test(it.url || '') ? it.url : '#';
+                                return `<div class="hub9-item-row"><span><strong>[${escapeHtml(it.platform)}]</strong> <a href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(it.title)}</a></span><span class="pill pill-success">Score ${escapeHtml(it.score)}</span></div>`;
+                            }).join('');
+                    }
+                }
+                if (sRes.ok) {
+                    const sd = (await sRes.json()).storage || {};
+                    const sBody = document.getElementById('hub9-storage-stats');
+                    if (sBody) {
+                        sBody.innerHTML = `Logs: <strong>${escapeHtml(sd.logs_mb || 0)} MB</strong> · DB: <strong>${escapeHtml(sd.history_db_mb || 0)} MB</strong> (WAL: ${escapeHtml(sd.history_wal_mb || 0)} MB)<br>Snapshots: <strong>${escapeHtml(sd.backup_count || 0)}</strong> (${escapeHtml(sd.backup_mb || 0)} MB)`;
+                    }
+                }
+            } catch (e) {
+                console.debug('Hub 9 load note:', e);
+            }
+        }
+
+        async function triggerEnrollerAction(kind) {
+            const routes = {
+                udemy: '/api/enroller/run',
+                games: '/api/games/scan',
+                edu: '/api/edu/scan',
+                storage: '/api/storage/prune',
+            };
+            const url = routes[kind];
+            if (!url) return;
+            showToast(`Starting ${kind}...`, 'info');
+            try {
+                const res = await fetch(url, { method: 'POST', headers: _hubAuthHeaders() });
+                const data = await res.json();
+                showToast(data.success ? `${kind.toUpperCase()} completed!` : `${kind.toUpperCase()} finished with notice`, data.success ? 'success' : 'warning');
+                loadEnrollersHub();
+            } catch (e) {
+                showToast(`Error running ${kind}: ${e.message}`, 'danger');
+            }
+        }
+
+        // Initialize App (Visibility-aware polling + PWA Service Worker registration)
         window.addEventListener('DOMContentLoaded', () => {
             initSidebarState();
             initTelegramWebApp();
             checkAuth();
-            updateStatus();
-            loadKindDocTelemetry();
-            loadTopicsBreakdown();
-            initTelemetryWebSocket();
+            if ('serviceWorker' in navigator) {
+                navigator.serviceWorker.register('/sw.js').catch(() => {});
+            }
+            const hasTok = () => !!localStorage.getItem('ks_session_token');
+            if (hasTok()) {
+                updateStatus();
+                loadKindDocTelemetry();
+                loadTopicsBreakdown();
+                initTelemetryWebSocket();
+                loadEmbeddedRoutes();
+                loadStripWordsWeb();
+            }
             initEChartsHud();
-            loadEmbeddedRoutes();
-            loadStripWordsWeb();
             initClinicalStudio();
             setInterval(() => {
+                if (document.hidden || !hasTok()) return;
                 if (!telemetryWs || telemetryWs.readyState !== WebSocket.OPEN) {
                     updateStatus();
                 }
                 loadKindDocTelemetry();
             }, 3500);
             setInterval(() => {
+                if (document.hidden || !hasTok()) return;
                 if (currentView === 'topics') {
                     loadTopicsBreakdown(selectedTopicChatId);
                 }

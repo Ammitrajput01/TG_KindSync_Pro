@@ -29,6 +29,8 @@ from tg_kindsync_pro import MultiSessionManager
 
 def test_auth_manager_initialization():
     """Verify that default root admin is created with salt+hash."""
+    import os
+    os.environ["DASHBOARD_ADMIN_PASSWORD"] = "Amit@123"
     with tempfile.TemporaryDirectory() as tmpdir:
         db_file = Path(tmpdir) / "test_users.json"
         auth = DashboardAuthManager(db_file=db_file)
@@ -55,6 +57,8 @@ def test_auth_manager_initialization():
 
 def test_auth_tokens_and_rbac():
     """Verify bearer token verification, roles, and user CRUD."""
+    import os
+    os.environ["DASHBOARD_ADMIN_PASSWORD"] = "Amit@123"
     with tempfile.TemporaryDirectory() as tmpdir:
         db_file = Path(tmpdir) / "test_users.json"
         auth = DashboardAuthManager(db_file=db_file)

@@ -2,9 +2,10 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <title>TG KindSync Version X — Sentinel Enterprise Cockpit</title>
     <link rel="manifest" href="/manifest.json">
+    <link rel="apple-touch-icon" href="/static/img/icon-192.png">
     <meta name="theme-color" content="#0B0D13">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -262,6 +263,13 @@
                                 <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
                                 <span class="nav-label">8. Security & Access</span>
                                 <span class="nav-badge tabular" style="background: rgba(251, 146, 60, 0.15); color: #FB923C; border: 1px solid rgba(251, 146, 60, 0.3);">Amit</span>
+                            </a>
+                        </li>
+                        <li>
+                            <a href="#enrollers" class="nav-link" onclick="switchView('enrollers'); return false;" id="nav-enrollers" role="tab" aria-selected="false" data-tooltip="9. Freebies, Games & Courses Hub">
+                                <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 12v10H4V12"/><path d="M2 7h20v5H2z"/><path d="M12 22V7"/><path d="M12 7H7.5a2.5 2.5 0 0 1 0-5C11 2 12 7 12 7z"/><path d="M12 7h4.5a2.5 2.5 0 0 0 0-5C13 2 12 7 12 7z"/></svg>
+                                <span class="nav-label">9. Freebies & Enrollers</span>
+                                <span class="nav-badge tabular" style="background: rgba(16, 185, 129, 0.15); color: #34D399; border: 1px solid rgba(16, 185, 129, 0.3);">4h</span>
                             </a>
                         </li>
                     </ul>
@@ -1825,6 +1833,63 @@
                     </div>
                 </section>
 
+                <!-- HUB 9: Freebies, Games, Medical CME & Courses Command Center -->
+                <section class="tab-view" id="view-enrollers">
+                    <div class="view-header" style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;margin-bottom:20px;">
+                        <div>
+                            <h2 style="margin:0;font-size:20px;font-weight:800;color:#F8FAFC;">🎮 Hub 9: Freebies, Games &amp; Courses Auto-Enroller</h2>
+                            <p style="margin:4px 0 0;font-size:12.5px;color:var(--text-tertiary);">Steam/ASF Hybrid · Epic PC &amp; Android · GOG · Itch · IndieGala · Udemy · MS Learn · NCBI Bookshelf · Storage Sentinel</p>
+                        </div>
+                        <button class="btn btn-secondary btn-sm" onclick="loadEnrollersHub()">↻ Refresh Hub</button>
+                    </div>
+                    <div class="enroller-hub-grid">
+                        <div class="glass-card enroller-card">
+                            <div class="enroller-card-head">
+                                <span>🎓 Udemy 4h Auto-Enroller</span>
+                                <span class="pill pill-neutral" id="hub9-udemy-status">Loading...</span>
+                            </div>
+                            <div class="enroller-stat-row" id="hub9-udemy-stats">Checking encrypted session &amp; totals...</div>
+                            <div class="enroller-actions">
+                                <button class="btn btn-primary btn-sm" onclick="triggerEnrollerAction('udemy')">🚀 Run Udemy Now</button>
+                            </div>
+                        </div>
+                        <div class="glass-card enroller-card">
+                            <div class="enroller-card-head">
+                                <span>🎮 Games Radar &amp; Steam/ASF</span>
+                                <span class="pill pill-neutral" id="hub9-asf-status">ASF: Checking...</span>
+                            </div>
+                            <div class="enroller-stat-row" id="hub9-games-stats">Checking Epic / Steam / GOG / Android totals...</div>
+                            <div class="enroller-actions">
+                                <button class="btn btn-primary btn-sm" onclick="triggerEnrollerAction('games')">⚡ Scan &amp; Claim Games</button>
+                            </div>
+                        </div>
+                        <div class="glass-card enroller-card">
+                            <div class="enroller-card-head">
+                                <span>🩺 Edu, Medical CME &amp; Books</span>
+                                <span class="pill pill-success" id="hub9-edu-badge">MS Learn · NCBI · RSS</span>
+                            </div>
+                            <div class="enroller-stat-row" id="hub9-edu-stats">Checking IndieGala / MS Learn / NCBI / Reddit feeds...</div>
+                            <div class="enroller-actions">
+                                <button class="btn btn-primary btn-sm" onclick="triggerEnrollerAction('edu')">📚 Scan Edu &amp; Books</button>
+                            </div>
+                        </div>
+                        <div class="glass-card enroller-card">
+                            <div class="enroller-card-head">
+                                <span>🧹 Storage Sentinel</span>
+                                <span class="pill pill-neutral" id="hub9-storage-badge">Safe Audit</span>
+                            </div>
+                            <div class="enroller-stat-row" id="hub9-storage-stats">Inspecting logs, WAL &amp; backup snapshots...</div>
+                            <div class="enroller-actions">
+                                <button class="btn btn-secondary btn-sm" onclick="triggerEnrollerAction('storage')">🧹 Prune Old Temps/Snaps</button>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="glass-card" style="margin-top:16px;padding:16px;">
+                        <h3 style="margin:0 0 10px;font-size:14px;color:#E2E8F0;">⭐ Top Personalized Freebies (Medical / AI / Python / Games)</h3>
+                        <div id="hub9-top-items" style="font-size:12.5px;color:var(--text-secondary);">Open Hub 9 to load ranked recommendations.</div>
+                    </div>
+                </section>
+
                 <!-- ==============================================================
                      VIEW 4: DEVI AI COPILOT STUDIO
                      ============================================================== -->
@@ -1986,6 +2051,63 @@
                     </div>
                 </section>
 
+                <!-- HUB 9: Freebies, Games, Medical CME & Courses Command Center -->
+                <section class="tab-view" id="view-enrollers">
+                    <div class="view-header" style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;margin-bottom:20px;">
+                        <div>
+                            <h2 style="margin:0;font-size:20px;font-weight:800;color:#F8FAFC;">🎮 Hub 9: Freebies, Games &amp; Courses Auto-Enroller</h2>
+                            <p style="margin:4px 0 0;font-size:12.5px;color:var(--text-tertiary);">Steam/ASF Hybrid · Epic PC &amp; Android · GOG · Itch · IndieGala · Udemy · MS Learn · NCBI Bookshelf · Storage Sentinel</p>
+                        </div>
+                        <button class="btn btn-secondary btn-sm" onclick="loadEnrollersHub()">↻ Refresh Hub</button>
+                    </div>
+                    <div class="enroller-hub-grid">
+                        <div class="glass-card enroller-card">
+                            <div class="enroller-card-head">
+                                <span>🎓 Udemy 4h Auto-Enroller</span>
+                                <span class="pill pill-neutral" id="hub9-udemy-status">Loading...</span>
+                            </div>
+                            <div class="enroller-stat-row" id="hub9-udemy-stats">Checking encrypted session &amp; totals...</div>
+                            <div class="enroller-actions">
+                                <button class="btn btn-primary btn-sm" onclick="triggerEnrollerAction('udemy')">🚀 Run Udemy Now</button>
+                            </div>
+                        </div>
+                        <div class="glass-card enroller-card">
+                            <div class="enroller-card-head">
+                                <span>🎮 Games Radar &amp; Steam/ASF</span>
+                                <span class="pill pill-neutral" id="hub9-asf-status">ASF: Checking...</span>
+                            </div>
+                            <div class="enroller-stat-row" id="hub9-games-stats">Checking Epic / Steam / GOG / Android totals...</div>
+                            <div class="enroller-actions">
+                                <button class="btn btn-primary btn-sm" onclick="triggerEnrollerAction('games')">⚡ Scan &amp; Claim Games</button>
+                            </div>
+                        </div>
+                        <div class="glass-card enroller-card">
+                            <div class="enroller-card-head">
+                                <span>🩺 Edu, Medical CME &amp; Books</span>
+                                <span class="pill pill-success" id="hub9-edu-badge">MS Learn · NCBI · RSS</span>
+                            </div>
+                            <div class="enroller-stat-row" id="hub9-edu-stats">Checking IndieGala / MS Learn / NCBI / Reddit feeds...</div>
+                            <div class="enroller-actions">
+                                <button class="btn btn-primary btn-sm" onclick="triggerEnrollerAction('edu')">📚 Scan Edu &amp; Books</button>
+                            </div>
+                        </div>
+                        <div class="glass-card enroller-card">
+                            <div class="enroller-card-head">
+                                <span>🧹 Storage Sentinel</span>
+                                <span class="pill pill-neutral" id="hub9-storage-badge">Safe Audit</span>
+                            </div>
+                            <div class="enroller-stat-row" id="hub9-storage-stats">Inspecting logs, WAL &amp; backup snapshots...</div>
+                            <div class="enroller-actions">
+                                <button class="btn btn-secondary btn-sm" onclick="triggerEnrollerAction('storage')">🧹 Prune Old Temps/Snaps</button>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="glass-card" style="margin-top:16px;padding:16px;">
+                        <h3 style="margin:0 0 10px;font-size:14px;color:#E2E8F0;">⭐ Top Personalized Freebies (Medical / AI / Python / Games)</h3>
+                        <div id="hub9-top-items" style="font-size:12.5px;color:var(--text-secondary);">Open Hub 9 to load ranked recommendations.</div>
+                    </div>
+                </section>
+
                 <!-- ==============================================================
                      VIEW 6: DEEP RESEARCH & RECOMMENDATIONS
                      ============================================================== -->
@@ -2093,6 +2215,63 @@
                                 </tr>
                             </tbody>
                         </table>
+                    </div>
+                </section>
+
+                <!-- HUB 9: Freebies, Games, Medical CME & Courses Command Center -->
+                <section class="tab-view" id="view-enrollers">
+                    <div class="view-header" style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;margin-bottom:20px;">
+                        <div>
+                            <h2 style="margin:0;font-size:20px;font-weight:800;color:#F8FAFC;">🎮 Hub 9: Freebies, Games &amp; Courses Auto-Enroller</h2>
+                            <p style="margin:4px 0 0;font-size:12.5px;color:var(--text-tertiary);">Steam/ASF Hybrid · Epic PC &amp; Android · GOG · Itch · IndieGala · Udemy · MS Learn · NCBI Bookshelf · Storage Sentinel</p>
+                        </div>
+                        <button class="btn btn-secondary btn-sm" onclick="loadEnrollersHub()">↻ Refresh Hub</button>
+                    </div>
+                    <div class="enroller-hub-grid">
+                        <div class="glass-card enroller-card">
+                            <div class="enroller-card-head">
+                                <span>🎓 Udemy 4h Auto-Enroller</span>
+                                <span class="pill pill-neutral" id="hub9-udemy-status">Loading...</span>
+                            </div>
+                            <div class="enroller-stat-row" id="hub9-udemy-stats">Checking encrypted session &amp; totals...</div>
+                            <div class="enroller-actions">
+                                <button class="btn btn-primary btn-sm" onclick="triggerEnrollerAction('udemy')">🚀 Run Udemy Now</button>
+                            </div>
+                        </div>
+                        <div class="glass-card enroller-card">
+                            <div class="enroller-card-head">
+                                <span>🎮 Games Radar &amp; Steam/ASF</span>
+                                <span class="pill pill-neutral" id="hub9-asf-status">ASF: Checking...</span>
+                            </div>
+                            <div class="enroller-stat-row" id="hub9-games-stats">Checking Epic / Steam / GOG / Android totals...</div>
+                            <div class="enroller-actions">
+                                <button class="btn btn-primary btn-sm" onclick="triggerEnrollerAction('games')">⚡ Scan &amp; Claim Games</button>
+                            </div>
+                        </div>
+                        <div class="glass-card enroller-card">
+                            <div class="enroller-card-head">
+                                <span>🩺 Edu, Medical CME &amp; Books</span>
+                                <span class="pill pill-success" id="hub9-edu-badge">MS Learn · NCBI · RSS</span>
+                            </div>
+                            <div class="enroller-stat-row" id="hub9-edu-stats">Checking IndieGala / MS Learn / NCBI / Reddit feeds...</div>
+                            <div class="enroller-actions">
+                                <button class="btn btn-primary btn-sm" onclick="triggerEnrollerAction('edu')">📚 Scan Edu &amp; Books</button>
+                            </div>
+                        </div>
+                        <div class="glass-card enroller-card">
+                            <div class="enroller-card-head">
+                                <span>🧹 Storage Sentinel</span>
+                                <span class="pill pill-neutral" id="hub9-storage-badge">Safe Audit</span>
+                            </div>
+                            <div class="enroller-stat-row" id="hub9-storage-stats">Inspecting logs, WAL &amp; backup snapshots...</div>
+                            <div class="enroller-actions">
+                                <button class="btn btn-secondary btn-sm" onclick="triggerEnrollerAction('storage')">🧹 Prune Old Temps/Snaps</button>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="glass-card" style="margin-top:16px;padding:16px;">
+                        <h3 style="margin:0 0 10px;font-size:14px;color:#E2E8F0;">⭐ Top Personalized Freebies (Medical / AI / Python / Games)</h3>
+                        <div id="hub9-top-items" style="font-size:12.5px;color:var(--text-secondary);">Open Hub 9 to load ranked recommendations.</div>
                     </div>
                 </section>
 

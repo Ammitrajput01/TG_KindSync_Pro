@@ -52,27 +52,23 @@ class CouponCandidate:
 
 
 def _get_fernet():
-    """Reuse session_vault's Fernet cipher for encrypted token storage."""
-    from devi.operator.session_vault import _get_cipher
-    return _get_cipher()
+    """Shared Fernet cipher from crypto_utils (never silently falls back to plaintext)."""
+    from devi.operator.crypto_utils import get_fernet_cipher
+    return get_fernet_cipher(create_if_missing=True)
 
 
 def _encrypt_val(val: str) -> str:
     if not val:
         return ""
-    try:
-        return _get_fernet().encrypt(val.encode("utf-8")).decode("utf-8")
-    except Exception:
-        return val
+    from devi.operator.crypto_utils import encrypt_secret
+    return encrypt_secret(val)
 
 
 def _decrypt_val(val: str) -> str:
     if not val:
         return ""
-    try:
-        return _get_fernet().decrypt(val.encode("utf-8")).decode("utf-8")
-    except Exception:
-        return val
+    from devi.operator.crypto_utils import decrypt_secret
+    return decrypt_secret(val, allow_legacy_plaintext=True)
 
 
 def ensure_udemy_tables(db_path=DEFAULT_DB_PATH) -> None:
@@ -244,6 +240,19 @@ def _get_known_course_ids(db_path=DEFAULT_DB_PATH) -> set[int]:
     return {int(r[0]) for r in rows if r and r[0]}
 
 
+def _get_known_slugs(db_path=DEFAULT_DB_PATH) -> dict[str, int]:
+    """Maps cached lowercase slugs to course_ids to avoid re-probing known text-slug courses."""
+    ensure_udemy_tables(db_path)
+    with sqlite_session(db_path, timeout=20.0, read_only=True) as conn:
+        rows = conn.execute("SELECT LOWER(slug), course_id FROM udemy_slug_cache WHERE course_id > 0").fetchall()
+        hist = conn.execute("SELECT LOWER(slug), course_id FROM udemy_enrolled_history WHERE slug != ''").fetchall()
+    out: dict[str, int] = {}
+    for s, cid in list(rows) + list(hist):
+        if s and cid:
+            out[str(s)] = int(cid)
+    return out
+
+
 def _record_course_result(
     course_id: int,
     slug: str,
@@ -253,15 +262,27 @@ def _record_course_result(
     status: str,
     db_path=DEFAULT_DB_PATH,
 ) -> None:
+    """Upserts course result without ever downgrading 'enrolled' or 'already_owned'."""
     ensure_udemy_tables(db_path)
     with sqlite_session(db_path, timeout=20.0, immediate=True) as conn:
         conn.execute(
             """
-            INSERT OR REPLACE INTO udemy_enrolled_history
+            INSERT INTO udemy_enrolled_history
                 (course_id, slug, title, coupon_code, source, status, enrolled_at)
             VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(course_id) DO UPDATE SET
+                slug = excluded.slug,
+                title = excluded.title,
+                coupon_code = excluded.coupon_code,
+                source = excluded.source,
+                status = CASE
+                    WHEN udemy_enrolled_history.status IN ('enrolled', 'already_owned')
+                    THEN udemy_enrolled_history.status
+                    ELSE excluded.status
+                END,
+                enrolled_at = CURRENT_TIMESTAMP
             """,
-            (int(course_id), slug[:120], title[:200], coupon_code[:80], source[:60], status),
+            (int(course_id), slug[:120], title[:200], (coupon_code or "").upper()[:80], source[:60], status),
         )
         conn.commit()
 
@@ -546,10 +567,20 @@ def verify_udemy_session(sess, creds: dict[str, str]) -> tuple[bool, str]:
             cookies=_udemy_cookies(creds),
             timeout=15,
         )
-        if r.status_code in (401, 403):
-            return False, f"Udemy session expired or blocked (HTTP {r.status_code})."
+        if r.status_code == 401:
+            return False, "Udemy session expired (HTTP 401)."
+        if r.status_code == 429 or r.status_code >= 500:
+            return False, f"transient:HTTP {r.status_code}"
+        if r.status_code == 403:
+            body_l = str(getattr(r, "text", "") or "").lower()
+            if "cloudflare" in body_l or "just a moment" in body_l or "<html" in body_l:
+                return False, "transient:HTTP 403 challenge"
+            return False, "Udemy session expired or forbidden (HTTP 403)."
         if r.status_code != 200:
-            return False, f"Unexpected status HTTP {r.status_code}"
+            return False, f"transient:HTTP {r.status_code}"
+        raw_text = getattr(r, "text", None)
+        if isinstance(raw_text, str) and not raw_text.strip().startswith("{"):
+            return False, "transient:non-JSON response"
         data = r.json()
         user_obj = (data.get("header") or {}).get("user") or data.get("user") or {}
         if not user_obj or not user_obj.get("id"):
@@ -557,7 +588,7 @@ def verify_udemy_session(sess, creds: dict[str, str]) -> tuple[bool, str]:
         disp = str(user_obj.get("display_name") or user_obj.get("name") or user_obj.get("email") or "Udemy User")
         return True, disp
     except Exception as exc:
-        return False, str(exc)
+        return False, f"transient:{exc}"
 
 
 def _resolve_course_id_from_slug(sess, creds: dict[str, str], slug: str) -> Optional[int]:
@@ -579,7 +610,15 @@ def _resolve_course_id_from_slug(sess, creds: dict[str, str], slug: str) -> Opti
     return None
 
 
-def _extract_retry_after_sec(resp_text: str, default: int = 65) -> int:
+def _extract_retry_after_sec(resp_text: str, default: int = 65, headers: Any = None) -> int:
+    if headers:
+        hdr = None
+        try:
+            hdr = headers.get("Retry-After") or headers.get("retry-after")
+        except Exception:
+            hdr = None
+        if hdr and str(hdr).strip().isdigit():
+            return max(5, min(int(str(hdr).strip()) + 1, 120))
     m = re.search(r"Expected available in (\d+) second", resp_text or "", flags=re.IGNORECASE)
     if m:
         return max(5, min(int(m.group(1)) + 2, 120))
@@ -611,13 +650,18 @@ def verify_candidate_free_unowned(
     sess,
     creds: dict[str, str],
     cand: CouponCandidate,
+    db_path=DEFAULT_DB_PATH,
 ) -> tuple[str, str]:
     """Verifies course ID, ownership, and 100% free (0.0) coupon price before checkout."""
-    cid = cand.course_id or _get_cached_slug_course_id(cand.slug) or _resolve_course_id_from_slug(sess, creds, cand.slug)
+    cid = (
+        cand.course_id
+        or _get_cached_slug_course_id(cand.slug, db_path=db_path)
+        or _resolve_course_id_from_slug(sess, creds, cand.slug)
+    )
     if not cid:
         return "skipped", "Course ID resolve failed"
     if not cand.course_id and not cand.slug.isdigit():
-        _save_cached_slug_course_id(cand.slug, cid)
+        _save_cached_slug_course_id(cand.slug, cid, db_path=db_path)
     cand.course_id = cid
 
     referer = cand.url or f"https://www.udemy.com/course/{cand.slug}/?couponCode={cand.coupon_code}"
@@ -625,22 +669,39 @@ def verify_candidate_free_unowned(
         f"{UDEMY_API_BASE}/course-landing-components/{cid}/me/"
         f"?components=purchase,buy_button&couponCode={urllib.parse.quote(cand.coupon_code)}"
     )
-    r = sess.get(clc_url, headers=_udemy_headers(creds, referer=referer), cookies=_udemy_cookies(creds), timeout=15)
-    if r.status_code in (401, 403):
-        return "auth_expired", f"HTTP {r.status_code}"
+    try:
+        r = sess.get(clc_url, headers=_udemy_headers(creds, referer=referer), cookies=_udemy_cookies(creds), timeout=15)
+    except Exception as exc:
+        return "network_error", str(exc)
+
+    if r.status_code == 401:
+        return "auth_expired", "HTTP 401"
+    if r.status_code == 403:
+        bl = str(getattr(r, "text", "") or "").lower()
+        if "cloudflare" in bl or "just a moment" in bl or "<html" in bl:
+            return "network_error", "HTTP 403 challenge"
+        return "auth_expired", "HTTP 403"
     if r.status_code == 429:
-        return "rate_limited", str(_extract_retry_after_sec(r.text))
+        return "rate_limited", str(_extract_retry_after_sec(str(getattr(r, "text", "") or ""), headers=getattr(r, "headers", None)))
     if r.status_code != 200:
         return "failed", f"CLC HTTP {r.status_code}"
 
-    pdata = (r.json().get("purchase") or {}).get("data") or {}
+    try:
+        j = r.json()
+    except Exception as exc:
+        return "network_error", f"Non-JSON CLC response: {exc}"
+
+    pdata = (j.get("purchase") or {}).get("data") or {}
     if pdata.get("is_valid_student") or pdata.get("purchase_date"):
         return "already_owned", "Already enrolled"
 
     pricing = pdata.get("pricing_result") or {}
     price_obj = pricing.get("price") or {}
     raw_amt = price_obj.get("amount")
-    amount = float(raw_amt) if raw_amt is not None else -1.0
+    try:
+        amount = float(raw_amt) if raw_amt is not None else -1.0
+    except (ValueError, TypeError):
+        amount = -1.0
     if amount != 0.0:
         return "expired_or_paid", f"Price is {amount} (coupon expired/limited)"
     if price_obj.get("currency"):
@@ -675,35 +736,47 @@ def submit_checkout_items(
         },
         "shopping_info": {"items": items_payload, "is_cart": True},
     }
-    chk = sess.post(
-        "https://www.udemy.com/payment/checkout-submit/",
-        json=payload,
-        headers=_udemy_headers(creds, referer=referer),
-        cookies=_udemy_cookies(creds),
-        timeout=25,
-    )
-    if chk.status_code == 400 and len(batch) == 1 and not batch[0].coupon_code:
+    try:
         chk = sess.post(
-            f"{UDEMY_API_BASE}/users/me/subscribed-courses/",
-            json={"course_id": batch[0].course_id},
+            "https://www.udemy.com/payment/checkout-submit/",
+            json=payload,
             headers=_udemy_headers(creds, referer=referer),
             cookies=_udemy_cookies(creds),
-            timeout=20,
+            timeout=25,
         )
+        if chk.status_code == 400 and len(batch) == 1 and not batch[0].coupon_code:
+            chk = sess.post(
+                f"{UDEMY_API_BASE}/users/me/subscribed-courses/",
+                json={"course_id": batch[0].course_id},
+                headers=_udemy_headers(creds, referer=referer),
+                cookies=_udemy_cookies(creds),
+                timeout=20,
+            )
+    except Exception as exc:
+        return "network_error", str(exc)
+
     if chk.status_code == 504:
-        return "failed", "Checkout HTTP 504 (gateway timeout — retryable)"
+        return "network_error", "Checkout HTTP 504 (gateway timeout — retryable)"
     if chk.status_code in (200, 201):
         try:
             j = chk.json()
-            if isinstance(j, dict) and j.get("status") == "failed":
-                return "failed", f"Checkout failed: {j.get('message') or 'unknown'}"
         except Exception:
-            pass
+            return "failed", "Checkout returned non-JSON 200 response"
+        if isinstance(j, dict):
+            if j.get("status") == "failed" or j.get("error"):
+                return "failed", f"Checkout failed: {j.get('message') or j.get('error') or 'unknown'}"
+            if j.get("status") and j.get("status") not in ("succeeded", "success", "completed"):
+                return "failed", f"Unexpected checkout status: {j.get('status')}"
         return "enrolled", f"Enrolled {len(batch)} item(s)"
-    if chk.status_code in (401, 403):
-        return "auth_expired", f"Checkout HTTP {chk.status_code}"
+    if chk.status_code == 401:
+        return "auth_expired", "Checkout HTTP 401"
+    if chk.status_code == 403:
+        bl = str(getattr(chk, "text", "") or "").lower()
+        if "cloudflare" in bl or "just a moment" in bl or "<html" in bl:
+            return "network_error", "Checkout HTTP 403 challenge"
+        return "auth_expired", "Checkout HTTP 403"
     if chk.status_code == 429:
-        return "rate_limited", str(_extract_retry_after_sec(chk.text))
+        return "rate_limited", str(_extract_retry_after_sec(str(getattr(chk, "text", "") or ""), headers=getattr(chk, "headers", None)))
     return "failed", f"Checkout HTTP {chk.status_code}"
 
 
@@ -727,7 +800,8 @@ def _get_bot_token() -> str:
             return v
     try:
         from dotenv import dotenv_values
-        vals = dotenv_values(".env")
+        env_file = DEFAULT_DB_PATH.parent / ".env"
+        vals = dotenv_values(str(env_file)) if env_file.exists() else dotenv_values(".env")
         for k in keys:
             v = (vals.get(k) or "").strip()
             if v:
@@ -737,24 +811,29 @@ def _get_bot_token() -> str:
     return ""
 
 
-def _resolve_udemy_hq_topic(token: str, hq_chat_id: int) -> Optional[int]:
-    if not token or not hq_chat_id:
-        return None
+def _resolve_udemy_target(token: str, fallback_chat_id: int, db_path=DEFAULT_DB_PATH) -> tuple[int, Optional[int]]:
+    if not token:
+        return fallback_chat_id, None
     try:
-        with sqlite_session(DEFAULT_DB_PATH, timeout=15.0) as conn:
+        with sqlite_session(db_path, timeout=15.0) as conn:
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS telegram_hq_system_topics ("
                 "topic_key TEXT PRIMARY KEY, chat_id INTEGER NOT NULL, topic_id INTEGER NOT NULL, "
                 "topic_title TEXT DEFAULT '', updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)"
             )
+            hub_row = conn.execute(
+                "SELECT chat_id, topic_id FROM telegram_hq_system_topics WHERE topic_key='games_hub_udemy' LIMIT 1"
+            ).fetchone()
+            if hub_row and hub_row[0] and hub_row[1]:
+                return int(hub_row[0]), int(hub_row[1])
             row = conn.execute(
                 "SELECT topic_id FROM telegram_hq_system_topics WHERE topic_key='udemy_auto_enroller' AND chat_id=?",
-                (int(hq_chat_id),),
+                (int(fallback_chat_id),),
             ).fetchone()
             if row and row[0]:
-                return int(row[0])
+                return int(fallback_chat_id), int(row[0])
         data = urllib.parse.urlencode(
-            {"chat_id": int(hq_chat_id), "name": "🎓 Udemy Auto-Enroller", "icon_color": 7322096}
+            {"chat_id": int(fallback_chat_id), "name": "🎓 Udemy Auto-Enroller", "icon_color": 7322096}
         ).encode("utf-8")
         req = urllib.request.Request(f"https://api.telegram.org/bot{token}/createForumTopic", data=data)
         with urllib.request.urlopen(req, timeout=12) as resp:
@@ -765,22 +844,22 @@ def _resolve_udemy_hq_topic(token: str, hq_chat_id: int) -> Optional[int]:
                 conn.execute(
                     "INSERT OR REPLACE INTO telegram_hq_system_topics (topic_key, chat_id, topic_id, topic_title, updated_at) "
                     "VALUES ('udemy_auto_enroller', ?, ?, '🎓 Udemy Auto-Enroller', CURRENT_TIMESTAMP)",
-                    (int(hq_chat_id), int(tid)),
+                    (int(fallback_chat_id), int(tid)),
                 )
                 conn.commit()
-            return int(tid)
+            return int(fallback_chat_id), int(tid)
     except Exception as exc:
         logger.debug(f"Udemy HQ topic resolve note: {exc}")
-    return None
+    return fallback_chat_id, None
 
 
 def _send_telegram_admin_alert(text: str, dm_admins: bool = True) -> None:
     token = _get_bot_token()
     if not token:
         return
-    hq_id = int(os.getenv("ADMIN_HUB_CHAT_ID", "-1003942399840") or -1003942399840)
+    fallback_hq = int(os.getenv("ADMIN_HUB_CHAT_ID", "-1003942399840") or -1003942399840)
     try:
-        tid = _resolve_udemy_hq_topic(token, hq_id)
+        hq_id, tid = _resolve_udemy_target(token, fallback_hq)
         payload = {"chat_id": hq_id, "text": text[:4000], "parse_mode": "HTML", "disable_web_page_preview": "true"}
         if tid:
             payload["message_thread_id"] = tid
@@ -819,31 +898,52 @@ def run_udemy_auto_enroll_sync(
     sess = _make_http_session()
     ok, user_info = verify_udemy_session(sess, creds)
     if not ok:
-        _update_udemy_status("expired", summary=user_info, db_path=db_path)
-        if notify_telegram:
-            _send_telegram_admin_alert(
-                "⚠️ <b>Udemy Auto-Enroller: Login / Cookie Expired!</b>\n"
-                f"Reason: <code>{html.escape(user_info)}</code>\n\n"
-                "Refresh karne ke liye DM me bhejein:\n"
-                "<code>/udemy_cookie access_token=...; client_id=...</code>"
-            )
-        return {"ok": False, "error": user_info, "enrolled": 0, "owned": 0, "expired": 0}
+        if hasattr(sess, "close"):
+            try:
+                sess.close()
+            except Exception:
+                pass
+        is_transient = str(user_info).startswith("transient:")
+        if not is_transient:
+            _update_udemy_status("expired", summary=user_info, db_path=db_path)
+            if notify_telegram:
+                _send_telegram_admin_alert(
+                    "⚠️ <b>Udemy Auto-Enroller: Login / Cookie Expired!</b>\n"
+                    f"Reason: <code>{html.escape(user_info)}</code>\n\n"
+                    "Refresh karne ke liye DM me bhejein:\n"
+                    "<code>/udemy_cookie access_token=...; client_id=...</code>"
+                )
+        else:
+            logger.warning(f"Udemy transient session check issue (keeping status intact): {user_info}")
+        return {"ok": False, "error": user_info, "transient": is_transient, "enrolled": 0, "owned": 0, "expired": 0, "failed": 0, "scanned": 0}
 
     _update_udemy_status("active", account_name=user_info, db_path=db_path)
     run_started_t = time.monotonic()
     known_ids = _get_known_course_ids(db_path)
+    known_slugs = _get_known_slugs(db_path)
 
     all_cands = scrape_real_discount(sess, pages=45) + scrape_html_coupon_pages(sess)
     dedup_cands: list[CouponCandidate] = []
     seen_keys: set[tuple[str, str]] = set()
     for c in all_cands:
-        if c.course_id and c.course_id in known_ids:
+        c.coupon_code = (c.coupon_code or "").upper()
+        resolved_cid = c.course_id or known_slugs.get(c.slug.lower())
+        if resolved_cid and resolved_cid in known_ids:
             continue
         k = (c.slug.lower(), c.coupon_code)
         if k in seen_keys:
             continue
         seen_keys.add(k)
         dedup_cands.append(c)
+
+    # Smart prioritization: prefer higher rating & English/preferred categories when available
+    def _cand_priority(cand: CouponCandidate) -> tuple[int, float, int]:
+        lang_pref = 1 if ("english" in (cand.language or "").lower() or not cand.language) else 0
+        cat_l = (cand.category or "").lower()
+        topic_pref = 1 if any(kw in cat_l for kw in ("health", "medic", "python", "ai", "data", "security", "development")) else 0
+        return (topic_pref, float(cand.rating or 0.0), lang_pref)
+
+    dedup_cands.sort(key=_cand_priority, reverse=True)
 
     raw_src_counts: dict[str, int] = {}
     for c in all_cands:
@@ -856,7 +956,7 @@ def run_udemy_auto_enroll_sync(
         raw_src_str = ", ".join(f"{k}:{v}" for k, v in sorted(raw_src_counts.items())) or "None"
         fresh_src_str = ", ".join(f"{k}:{v}" for k, v in sorted(fresh_src_counts.items())) or "None"
         _send_telegram_admin_alert(
-            f"🚀 <b>Udemy 8h Auto-Enroller Run Started</b>\n"
+            f"🚀 <b>Udemy 4h Auto-Enroller Run Started</b>\n"
             f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
             f"👤 <b>Account:</b> <code>{html.escape(user_info)}</code>\n"
             f"🌐 <b>Total Scraped:</b> <code>{len(all_cands)}</code> ({html.escape(raw_src_str)})\n"
@@ -878,7 +978,8 @@ def run_udemy_auto_enroll_sync(
 
     def _flush_batch() -> None:
         nonlocal failed_cnt, auth_broken, consecutive_throttles
-        if not ready_batch or auth_broken:
+        if not ready_batch or auth_broken or consecutive_throttles >= MAX_CONSECUTIVE_THROTTLES:
+            ready_batch.clear()
             return
         b_status, b_detail = submit_checkout_items(sess, creds, ready_batch)
         if b_status == "rate_limited":
@@ -890,6 +991,17 @@ def run_udemy_auto_enroll_sync(
             b_status, b_detail = submit_checkout_items(sess, creds, ready_batch)
         if b_status == "auth_expired":
             auth_broken = True
+            ready_batch.clear()
+            return
+        if b_status == "rate_limited":
+            # Stop safely instead of firing 5 individual checkout POSTs right after double 429!
+            consecutive_throttles += 1
+            logger.warning("🛡️ Double 429 on batch checkout — deferring batch instead of single-item retry burst.")
+            ready_batch.clear()
+            return
+        if b_status == "network_error":
+            logger.warning(f"Udemy transient checkout error ({b_detail}); leaving batch unrecorded for retry.")
+            failed_cnt += len(ready_batch)
             ready_batch.clear()
             return
         if b_status == "enrolled":
@@ -909,8 +1021,9 @@ def run_udemy_auto_enroll_sync(
             if pace_delays:
                 time.sleep(random.uniform(15.0, 25.0))
         else:
-            # Fallback to single-item checkout so 1 bad coupon in a batch never blocks the other 4
             for c in ready_batch:
+                if consecutive_throttles >= MAX_CONSECUTIVE_THROTTLES:
+                    break
                 s_st, s_det = submit_checkout_items(sess, creds, [c])
                 if s_st == "rate_limited":
                     consecutive_throttles += 1
@@ -920,7 +1033,7 @@ def run_udemy_auto_enroll_sync(
                 if s_st == "auth_expired":
                     auth_broken = True
                     break
-                if c.course_id and s_st != "rate_limited":
+                if c.course_id and s_st not in ("rate_limited", "network_error"):
                     _record_course_result(c.course_id, c.slug, c.title, c.coupon_code, c.source, s_st, db_path=db_path)
                     known_ids.add(c.course_id)
                 if s_st == "enrolled":
@@ -940,21 +1053,23 @@ def run_udemy_auto_enroll_sync(
             break
         if pace_delays:
             time.sleep(random.uniform(2.5, 4.5))
-        status, detail = verify_candidate_free_unowned(sess, creds, cand)
+        status, detail = verify_candidate_free_unowned(sess, creds, cand, db_path=db_path)
         if status == "rate_limited":
             consecutive_throttles += 1
             wait_s = int(detail) if str(detail).isdigit() else 65
             logger.info(f"⏳ Udemy 429 throttle hit — sleeping {wait_s}s and retrying {cand.slug}...")
             if pace_delays:
                 time.sleep(wait_s)
-            status, detail = verify_candidate_free_unowned(sess, creds, cand)
+            status, detail = verify_candidate_free_unowned(sess, creds, cand, db_path=db_path)
         if status == "auth_expired":
             auth_broken = True
             break
-        if status == "rate_limited":
+        if status in ("rate_limited", "network_error"):
             continue
         consecutive_throttles = 0
         if status == "ready":
+            if cand.course_id and cand.course_id in known_ids:
+                continue
             ready_batch.append(cand)
             if len(ready_batch) >= BATCH_SIZE:
                 _flush_batch()
@@ -974,6 +1089,11 @@ def run_udemy_auto_enroll_sync(
             failed_cnt += 1
 
     _flush_batch()
+    if hasattr(sess, "close"):
+        try:
+            sess.close()
+        except Exception:
+            pass
 
     summary = (
         f"Enrolled: {len(enrolled_titles)} | Already Owned: {owned_cnt} | "
@@ -996,10 +1116,10 @@ def run_udemy_auto_enroll_sync(
         src_summary = ", ".join(f"{k}:{v}" for k, v in sorted(src_counts.items())) or "None"
         life = get_udemy_stats(db_path=db_path)
         from datetime import datetime, timedelta, timezone
-        ist_next = (datetime.now(timezone.utc) + timedelta(hours=13, minutes=30)).strftime("%d-%b %I:%M %p IST")
+        ist_next = (datetime.now(timezone.utc) + timedelta(hours=9, minutes=30)).strftime("%d-%b %I:%M %p IST")
         cb_note = " ⚠️ (Paused early by 429 Circuit Breaker)" if consecutive_throttles >= MAX_CONSECUTIVE_THROTTLES else ""
         msg = (
-            f"🎓 <b>Udemy 8h Auto-Enroller Deep Report</b>\n"
+            f"🎓 <b>Udemy 4h Auto-Enroller Deep Report</b>\n"
             f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
             f"👤 <b>Account:</b> <code>{html.escape(user_info)}</code> | ⏱️ <b>Duration:</b> <code>{dur_str}</code>\n"
             f"✅ <b>New Enrolled (This Run):</b> <code>{len(enrolled_titles)}</code>{cb_note}\n"
@@ -1008,7 +1128,7 @@ def run_udemy_auto_enroll_sync(
             f"📊 <b>Lifetime Totals:</b> ✅ <code>{life['total_enrolled']}</code> enrolled | ♻️ <code>{life['total_owned']}</code> owned | 📦 <code>{life['total_tracked']}</code> tracked\n"
             f"🌐 <b>Sources Scanned:</b> <code>{html.escape(src_summary)}</code>\n"
             f"🧹 <b>Auto-Clean:</b> <code>{prune_info['pruned_rows']} old rows | log_rot={prune_info['log_rotated']}</code>\n"
-            f"⏰ <b>Next Auto-Run:</b> <code>{ist_next} (Every 8h)</code>\n"
+            f"⏰ <b>Next Auto-Run:</b> <code>{ist_next} (Every 4h)</code>\n"
         )
         if sample_list:
             msg += f"\n📚 <b>Newly Added:</b>\n{sample_list}{extra}\n"

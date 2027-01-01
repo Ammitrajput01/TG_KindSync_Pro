@@ -30,9 +30,13 @@ jobs:
 
     - name: Static Undefined-Name Gate (F821)
       run: |
-        ruff check --select F821 tg_kindsync_pro.py fast_transfer.py web_dashboard.py sentinel_observer.py devi/ scripts/
+        ruff check --select F821 main.py polyglot_accelerator.py tg_kindsync_pro.py fast_transfer.py web_dashboard.py sentinel_observer.py devi/ scripts/ tools/ tests/
 
-    - name: Run Master Test Suite (11 Verification Suites)
+    - name: Run Master Test Suite (17 Verification Suites)
       run: |
         python tests/run_all_tests.py
+
+    - name: Run Full Pytest Suite (All 50+ Test Modules)
+      run: |
+        python -m pytest -q --tb=short
 

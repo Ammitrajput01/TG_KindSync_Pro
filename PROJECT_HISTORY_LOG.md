@@ -2,6 +2,165 @@
 
 This log permanently documents root causes, architectural patterns, historical bugs, and applied fixes across all systems.
 
+## 📅 Log Entry: Friday, 01 January 2027 | 11:52 PM IST
+
+### 184. Implemented Proactive Token-Bucket (`12` Sockets), Strict `InputPeer` Cache & Long FloodWait Defer Queue
+* **Applied Upgrades**:
+  - `tg_kindsync_pro.py`:
+    - Upgraded `RateBudgeter` to an async `asyncio.Lock`-guarded Token-Bucket (`max_per_minute=180`, `burst=12`, inline cooldown capped at `60s`), lowered `PerformanceConfig.upload_parallelism` default `40 -> 12`, capped `AdaptiveSpeedCruiseControl` on `<=2 vCPU` at `16`, and fixed `AUTO-START` so it no longer hardcodes `40` sockets.
+    - Added `resolve_cached_input_peer()` backed by `_INPUT_PEER_RAM_CACHE` + SQLite `peer_entity_cache` (`InputPeerChannel`/`InputPeerUser`/`InputPeerChat`) and wired it into `PipelineProcessor` and `TerminalPlatform`.
+    - Added `DeferredFloodWaitError`, SQLite `deferred_flood_queue`, `defer_flood_item()` / `pop_ready_deferred_items()`, lowered blocking FloodWait threshold from `600s -> 60s` in `with_retry_call()` and `stream_media()`, handled deferral cleanly inside `PipelineProcessor.execute()`, and added `_deferred_flood_drainer()` in `TerminalPlatform.boot()`.
+  - `tests/test_flood_safety_upgrades.py`: Added 4 unit tests covering token-bucket, RAM+SQLite `InputPeer` caching, deferred FloodWait queue roundtrip, and 12-socket/16-cap defaults.
+
+## 📅 Log Entry: Friday, 01 January 2027 | 11:08 PM IST
+
+### 183. Phase A Server & Runtime Acceleration (`libjemalloc2`, `zram` `zstd`, `uvloop`, `msgspec`, SQLite 8MB Cache)
+* **Applied Upgrades**:
+  - `sentinel_observer.py`: Enabled `uvloop.install()` on Linux runtime.
+  - `devi/memory/sqlite_factory.py`: Tuned per-connection `PRAGMA cache_size=-8000` (bounded 8 MB RAM) with WAL + `NORMAL` sync + 64 MB mmap.
+  - Oracle VPS: Installed `libjemalloc2` (`LD_PRELOAD` on `tg-kinddoc-bot`, `tg-sentinel`, `tg-forwarder`), configured `zram` (`zstd` `35%` RAM) + VM sysctl tuning, and upgraded `msgspec`, `uvloop`, `orjson`, `yt-dlp`, `curl_cffi`.
+
+## 📅 Log Entry: Friday, 01 January 2027 | 09:00 PM IST
+
+### 182. Restored Per-Chat / Per-Person Topic Naming (`🗑️ [<Name>] Deleted`) in `deleted_radar.py`
+* **Applied Update**: Restored `format_deleted_topic_meta(rec_cid, rec["chat_title"])` in `devi/operator/deleted_radar.py` per user preference so each group/person's deleted messages appear under its own named topic (`🗑️ [<Chat/Person>] Deleted`) instead of a single generic topic.
+
+## 📅 Log Entry: Friday, 01 January 2027 | 08:05 PM IST
+
+### 181. Upgraded Enrollers to 4h Cadence + Added GOG Catalog, Itch.io 100%-Off & Daily Auto-Updater
+* **Applied Upgrades**:
+  - `devi/operator/game_radar.py`: Added `fetch_gog_free_catalog()` (`catalog.gog.com`) and `fetch_itch_100_off_sales()` (`itch.io/games/on-sale`), expanded Steam Software/DLC pagination (`start=0, 50`), raised Steam per-run cap (`max_claims=12, max_probes=30`), and updated report cadence to `4h`.
+  - `devi/operator/udemy_enroller.py`: Updated Deep Report cadence & Next Run IST calculation to `4h`.
+  - Oracle VPS: Switched `tg-game-radar.timer` & `tg-udemy-enroller.timer` to `OnUnitActiveSec=4h` and added daily `tg-auto-update.timer` (`yt-dlp` + `curl_cffi` safe upgrade).
+  - `tests/test_game_radar.py`: Added `test_fetch_gog_free_catalog_parses_products`.
+
+## 📅 Log Entry: Friday, 01 January 2027 | 07:42 PM IST
+
+### 180. Fixed Headless Forwarder `live` Crash, Added Content-Level Dedup, Fixed Topic Routing & All 5 CI Tests
+* **Forensic Root Causes & Applied Fixes**:
+  - `tg_kindsync_pro.py`: Guarded `live.update()` on `sys.stdout.isatty() and getattr(self, "_current_live", None)` (fixes `UnboundLocalError` crash in headless `--no-live` runs), guarded `file_sanitized_name` against non-`str` objects, and added `forwarded_content_sigs` table + `is_content_forwarded()` / `mark_content_forwarded()` so duplicate files/captions cannot repeat inside the same target topic across sources or retries.
+  - `devi/operator/udemy_enroller.py`: Updated `_resolve_udemy_target()` to route Udemy reports to `games_hub_udemy` (`🎮 Kind Doctor — Games & Enrollers Hub` topic `8`) when available.
+  - `devi/operator/deleted_radar.py`: Consolidated `attach_deleted_radar()` into the single `🗑️ Deleted Messages Radar` topic (`deleted_messages_radar`) instead of creating per-chat topics.
+  - `devi/operator/telegram_bot.py` & Tests (`tests/test_polyglot_accelerator.py`, `tests/test_pipeline_processor_media.py`, `tests/test_user_account_connect.py`, `tests/test_v15_control_panel_and_detach.py`): Fixed all 5 failing CI/pytest checks (`run_all_tests.py` 17/17 + `pytest` 212/212).
+
+## 📅 Log Entry: Thursday, 31 December 2026 | 12:27 AM IST
+
+### 179. Added 1-Click Windows Launcher (`launchers/Open_Server_Desktop.bat`) for Server Desktop & Browser
+* **Applied Feature**: Created `launchers/Open_Server_Desktop.bat` to auto-start `tg-server-browser` on Oracle VPS, open the encrypted `localhost:6080` SSH tunnel, and launch `http://localhost:6080/vnc.html?autoconnect=true&resize=scale` in one click.
+
+## 📅 Log Entry: Thursday, 31 December 2026 | 12:08 AM IST
+
+### 178. Installed On-Demand Server Browser (`Firefox + Xvfb + x11vnc + noVNC`) with Telegram Controls
+* **Applied Feature**:
+  - Installed `firefox`, `xvfb`, `x11vnc`, `novnc`, `websockify`, `fluxbox` on Oracle VPS (`130.210.1.32`) and configured `tg-server-browser.service` bound strictly to `127.0.0.1:6080` (private SSH tunnel access, zero public exposure, 0 MB RAM when stopped).
+  - Added `/browser_on`, `/browser_off`, and `/browser_status` admin commands to `devi/operator/telegram_bot.py`.
+
+## 📅 Log Entry: Thursday, 31 December 2026 | 12:01 AM IST
+
+### 177. Scheduled 6h Windows `KindDoctor_Epic_Claimer` Task & Prioritized Store Page Button
+* **Applied Upgrades**:
+  - `devi/operator/game_radar.py`: Placed `🎁 Open Store Page` as primary button ahead of `⚡ Direct Checkout (If Unowned)` so already-owned Epic games never error on tap.
+  - Registered Windows Scheduled Task `KindDoctor_Epic_Claimer` (`6h` interval) running `devi.operator.epic_browser_claimer --claim-epic`.
+
+## 📅 Log Entry: Wednesday, 30 December 2026 | 11:52 PM IST
+
+### 176. Created Dedicated `🎮 Kind Doctor — Games & Enrollers Hub` Forum Group & In-Telegram Checkout Routing
+* **Applied Upgrades**:
+  - Created Telegram Forum Supergroup `🎮 Kind Doctor — Games & Enrollers Hub` (`-1005639210240`) with `@KindDoc_bot` & `@Ammitrajput1` as Admins and 6 dedicated topics: `📊 6h & Daily Games Summary` (`3`), `🎁 Epic Games (PC & Android)` (`4`), `🚂 Steam Auto-Enroller & Promos` (`5`), `🤖 Android Freebies` (`6`), `🆓 GOG, Itch & PC Deals` (`7`), `🎓 Udemy 6h Auto-Enroller` (`8`).
+  - Updated `devi/operator/game_radar.py` (`_resolve_games_hub_target`, `_topic_key_for_item`, `_send_game_alert`, `_send_batch_game_digest`, `_send_game_radar_run_report`) to route each category into its own topic and attach `⚡ Instant Checkout (In Telegram)` (`store.epicgames.com/purchase?offers=1-...`) buttons for in-app claiming.
+
+## 📅 Log Entry: Wednesday, 30 December 2026 | 11:44 PM IST
+
+### 175. Prioritized Steam Software/DLC `subid` Claiming & Switched Udemy Timer to 6h Cadence
+* **Applied Upgrades**:
+  - `devi/operator/game_radar.py`: Prioritized Steam Free Software (`994`) & Free DLCs (`21`) ahead of F2P games (`998`) and bounded per-run probes (`max_probes=25`, `max_claims=10`) so real `AddFreeLicense(subid)` packages enroll immediately on every 6h run.
+  - Oracle VPS: Updated `/etc/systemd/system/tg-udemy-enroller.timer` to `OnUnitActiveSec=6h` so both Udemy Enroller and Game Radar run every 6 hours.
+
+## 📅 Log Entry: Wednesday, 30 December 2026 | 11:40 PM IST
+
+### 174. Fixed Steam `addfreelicense` Success Body (`[]`) & `purchaseresultdetail:53` Rate-Limit Breaker
+* **Applied Fix**: Updated `auto_claim_steam_items()` in `devi/operator/game_radar.py` to recognize Steam's `HTTP 200 []` success response and trigger the circuit breaker on `purchaseresultdetail:53` (`k_EResultRateLimitExceeded`).
+
+## 📅 Log Entry: Wednesday, 30 December 2026 | 11:36 PM IST
+
+### 173. Added Steam Free DLC (`21`) + Software (`994`) Auto-Enroller & Epic ₹0 Catalog (`955` Games)
+* **Applied Upgrades**:
+  - `devi/operator/game_radar.py`:
+    - Expanded `fetch_steam_free_games_catalog()` to include Steam Free DLCs (`category1=21`) and Free Software (`category1=994`) alongside Free Games (`998`), feeding real `AddFreeLicense(subid)` packages into `auto_claim_steam_items()`.
+    - Added `fetch_epic_full_free_catalog()` (`Catalog.searchStore` `priceRange: "[,0]"`, 120 items/run) via `tg-warp-proxy` so Epic's full ₹0/Free base-game catalog is indexed & linked.
+  - `tests/test_game_radar.py`: Added `test_fetch_epic_full_free_catalog_parses_zero_price`.
+
+## 📅 Log Entry: Wednesday, 30 December 2026 | 11:22 PM IST
+
+### 172. Added Persistent Mini-Browser Hub & Safe Epic Claimer (`devi/operator/epic_browser_claimer.py`)
+* **Applied Feature**: Built `devi/operator/epic_browser_claimer.py` using `nodriver` with persistent profile `data/kind_doctor_browser_profile` (`--login-hub` for permanent Epic/Steam/Udemy sign-in + `--claim-epic` for safe browser-session claiming that pauses cleanly if Epic presents hCaptcha).
+* **Tests**: Added `tests/test_epic_browser_claimer.py`.
+
+## 📅 Log Entry: Wednesday, 30 December 2026 | 11:18 PM IST
+
+### 171. Auto-Refreshed Steam `sessionid` Per App Page Before `addfreelicense` Claim
+* **Applied Hardening**: Updated `auto_claim_steam_items()` in `devi/operator/game_radar.py` to adopt fresh `sessionid` cookies returned by `GET store.steampowered.com/app/{appid}/` before posting to `/freelicense/addfreelicense/{subid}`.
+
+## 📅 Log Entry: Wednesday, 30 December 2026 | 11:15 PM IST
+
+### 170. Removed Invalid Epic GraphQL `Order.quickPurchase` Mutation & Standardized Safe 1-Click Radar
+* **Forensic Root Cause**: Live probe on `store.epicgames.com/graphql` returned `400: Cannot query field "Order" on type "Mutation"` because Epic checkout runs exclusively on `payment-website-pci.ol.epicgames.com` behind Talon/hCaptcha.
+* **Applied Fix**: Replaced the invalid mutation in `auto_claim_epic_items()` (`devi/operator/game_radar.py`) with clean session/hCaptcha-gate handling while keeping full 100%-off `AddFreeLicense(subid)` auto-claiming active for Steam.
+
+## 📅 Log Entry: Wednesday, 30 December 2026 | 11:10 PM IST
+
+### 169. Added Steam Free Games Catalog Auto-Enroller (`category1=998`) & Epic Games Mobile/Android Feed
+* **Applied Upgrades**:
+  - `devi/operator/game_radar.py`:
+    - Added `fetch_steam_free_games_catalog()` (`maxprice=free&category1=998`) feeding free Steam Games into `auto_claim_steam_items(max_claims=15)` with `AddFreeLicense(subid)` + owned-app skip + `2–4s` jitter.
+    - Added `fetch_epic_android_free_games()` (`egs-platform-service.store.epicgames.com` Android discovery via `tg-warp-proxy`) capturing Epic Mobile weekly freebies & F2P drops.
+  - `tests/test_game_radar.py`: Added `test_fetch_epic_android_free_games_parses_weekly_and_f2p`.
+
+## 📅 Log Entry: Wednesday, 30 December 2026 | 11:04 PM IST
+
+### 168. Fixed Steam `AddFreeLicense(subid)` Resolution & Active Unclaimed Item Retry Loop
+* **Forensic Root Cause**:
+  1. `auto_claim_steam_items()` posted directly to `/freelicense/addfreelicense/{appid}` instead of resolving the package `subid` (`AddFreeLicense(\d+)`) from `store.steampowered.com/app/{appid}/`, causing Steam to return `HTTP 403 null` on app pages.
+  2. `run_game_radar_sync()` only passed `new_items` to `auto_claim_steam_items()` and `auto_claim_epic_items()`, skipping previously indexed active freebies.
+* **Applied Fix**:
+  - `devi/operator/game_radar.py`: Resolved `AddFreeLicense(subid)` from Steam app pages before `POST /freelicense/addfreelicense/{subid}` (skipping paid/non-free apps cleanly), and changed `run_game_radar_sync()` to pass all active unclaimed `discovered` items.
+  - `tests/test_game_radar.py`: Updated `test_steam_auto_claim_skips_owned_and_breaks_on_429` for `AddFreeLicense(subid)` resolution.
+
+## 📅 Log Entry: Wednesday, 30 December 2026 | 10:58 PM IST
+
+### 167. Added Safe Multi-Country Read-Only Scanning (`IN + US + DE + JP`) & GOG CheapShark Feed
+* **Applied Upgrades**:
+  - `devi/operator/game_radar.py`:
+    - Expanded `fetch_epic_free_games()` and `fetch_steam_100_off_specials()` to read-only multi-country scanning across `IN`, `US`, `DE`, `JP` with deduplication and `PC (... · CC)` tagging so non-`IN` region-only promos are discovered & alerted while `auto_claim_steam_items()` strictly claims `IN`-eligible games for zero ban risk.
+    - Expanded `fetch_cheapshark_free_deals()` to include GOG (`storeID=7`) alongside Steam (`1`) and Epic (`25`).
+  - `tests/test_game_radar.py`: Added `test_multi_country_epic_dedups_and_tags_region_only`.
+
+## 📅 Log Entry: Wednesday, 30 December 2026 | 10:53 PM IST
+
+### 166. Upgraded Safe Unlimited Steam & Epic Auto-Enroller (`CheapShark`, Ownership Skip, `/sub/` Support, 429 Guard)
+* **Applied Upgrades**:
+  - `devi/operator/game_radar.py`:
+    - Added `fetch_steam_owned_ids()` (`store.steampowered.com/dynamicstore/userdata/`) so already-owned Steam apps & packages are skipped automatically before claiming.
+    - Expanded `fetch_steam_100_off_specials()` to multi-page scanning (`start=0, 50`) and added `fetch_cheapshark_free_deals()` (`storeID=1,25&upperPrice=0`).
+    - Upgraded `auto_claim_steam_items()` with `/app/` + `/sub/` license support, `2.0–4.0s` human-like jitter, `max_claims=20` per run, and HTTP `429`/`403` circuit breaker.
+    - Added `auto_claim_epic_items()` (`quickPurchase` GraphQL attempt via `tg-warp-proxy` with instant clean stop on Talon/hCaptcha challenge).
+  - `tests/test_game_radar.py`: Added `test_steam_auto_claim_skips_owned_and_breaks_on_429`.
+
+## 📅 Log Entry: Wednesday, 30 December 2026 | 10:49 PM IST
+
+### 165. Added Professional 6h & Daily Free Games Summary Report + Sentinel Digest Integration
+* **Applied Upgrades**:
+  - `devi/operator/game_radar.py`: Added `game_claimed_history` & `game_radar_runs` SQLite tables, `get_game_radar_stats()`, and `_send_game_radar_run_report()` so every 6h run sends a structured HTML report (Steam & Epic auth status, Today's & Lifetime counts, Store breakdown, Active Epic freebies, Today's auto-enrolled titles, Next 6h IST scan time).
+  - `devi/sentinel/telemetry_bridge.py` & `devi/sentinel/ai_advisor.py`: Added `games_line` (`🎮 Games 6h Radar`) and `tg-game-radar.timer` (`Games6h`) to Good Morning & Good Night daily digests.
+  - `tests/test_game_radar.py`: Added `test_game_radar_stats_and_run_logging`.
+
+## 📅 Log Entry: Wednesday, 30 December 2026 | 10:42 PM IST
+
+### 164. Added Fernet-Encrypted Epic Games Session Vault (`epic_auth_config`) & Live Verification
+* **Applied Feature**:
+  - `devi/operator/game_radar.py`: Added `epic_auth_config` table (`save_epic_credentials` / `load_epic_credentials` encrypted via Fernet), `check_epic_session_live()` verifying `store.epicgames.com/proxy/api/account`, and wired `epic_logged_in` / `epic_account` into `run_game_radar_sync()`.
+  - `tests/test_game_radar.py`: Added `test_epic_credentials_encrypted_roundtrip`.
+
 ## 📅 Log Entry: Wednesday, 30 December 2026 | 10:33 PM IST
 
 ### 163. Added Fernet-Encrypted Steam 100%-Off Auto-Claimer (`addfreelicense`) to `game_radar.py`
@@ -5574,3 +5733,92 @@ This log permanently documents root causes, architectural patterns, historical b
   - `devi/operator/deep_cloner.py`
   - `tests/test_deep_cloner.py`
   - `PROJECT_HISTORY_LOG.md`
+
+
+---
+
+## 📅 Log Entry: Saturday, 02 January 2027 | 12:13 AM
+
+### 69. Master Ultra-Deep Audit v2.0 Execution — Phase 1 P0 Shield, Phase 2 Steam/ASF Hybrid & Multi-Platform Edu/CME/Books Radar, Phase 3 Dashboard Hub 9 / PWA / Storage Sentinel
+* **Root Causes & Fixes (Strictly Local — Zero Push/Deploy)**:
+  1. **Repo & Container Hygiene**: Added `.dockerignore` (blocks `.env`, `*.key`, `*.session*`, `*.sqlite*`, `data/`, `archives/`, `.agents/`) and added `data/kind_doctor_browser_profile/`, `*.session-wal/-shm`, `*.sqlite-journal`, `*.db-journal` to `.gitignore`.
+  2. **Fail-Closed Shared Crypto (`devi/operator/crypto_utils.py`)**: Fixed broken `_get_cipher` import in `devi/operator/udemy_enroller.py` so Udemy, Steam, and Epic credentials are genuinely Fernet-encrypted (`gAAAAA...`) with zero silent plaintext fallback and no silent key rotation/clobbering. Added raw-DB ciphertext assertions in `tests/test_udemy_enroller.py` and `tests/test_game_radar.py`.
+  3. **Multi-Tenant Session Vault (`devi/operator/session_vault.py`)**: Removed hardcoded `API_ID`/`API_HASH` fallbacks, stopped escalating anonymous bot `1087968824` / negative chat IDs / `None` to Master Admin, prevented worker pool lookups from overwriting global `TELEGRAM_STRING_SESSION` (`persist_global=False`), switched `.session` extraction to SQLite online backup API, applied `0600` perms, honored `preferred_type='bot'`, and replaced leaking `with sqlite3.connect` calls with `sqlite_session`.
+  4. **Telegram Bot P0 RBAC & Dead Commands (`devi/operator/telegram_bot.py`, `tma_auth.py`, `notifier.py`)**:
+     - Gated `/addadmin`, `/removeadmin`, `/unblock` strictly to `master_admin_ids` (and `/admins`/`/health` to bot admins).
+     - Added strict RBAC barrier on `is_card_action` callbacks (only `help_*`/`manual`/`fullhelp` public; group-local actions require `is_admin_for_chat`; global/env/CSV/engine actions require `is_admin`).
+     - Dedented unreachable `/freegames` and `/browser_on`/`/browser_off`/`/browser_status` out of `/udemy` branch and moved `subprocess.run` to `asyncio.to_thread()` (with `os.name != 'nt'` guards in `_render_udemy_panel` and `toggle_timer`).
+     - Removed hardcoded `API_ID`/`API_HASH` & VPS IP literal.
+     - Hardened `devi/operator/tma/tma_auth.py` with `auth_date` expiry & duplicate-key checks; fixed `devi/operator/notifier.py` public `ntfy.sh` default (now opt-in), HTML escaping, 429 retry, and SMS dict bug.
+  5. **Enrollers P0/P1 Fixes (`udemy_enroller.py`, `game_radar.py`, `epic_browser_claimer.py`)**:
+     - `udemy_enroller.py`: Distinguished transient `429`/`5xx`/CF/timeout from real `401` expiry; added `try/except` around `verify_candidate_free_unowned` & `submit_checkout_items`; propagated `db_path`; honored `Retry-After`; fixed `INSERT OR REPLACE` downgrade bug; added text-slug cache pre-filter & smart rating/category/language scoring; prevented double-429 single-POST burst; closed HTTP sessions.
+     - `game_radar.py`: Fixed `steam_claimed`/`epic_claimed` canonical key mismatch; added strict JSON Steam claim parser (`_is_steam_claim_success`) & `steam_probe_cache` 48h TTL; per-row Steam/Itch parsing (fixed greedy cross-card `re.S` regexes & verified `-100%` badge); Epic `startDate <= now <= endDate` check; WARP→direct fallback on GraphQL/Android; fixed `Epic Android` store bucketing & `KIND_DOC_BOT_TOKEN` `.env` parse; parallelized 10 fetchers via `ThreadPoolExecutor`; closed HTTP sessions; added `db_path` to `run_game_radar_async`.
+     - `epic_browser_claimer.py`: Anchored `DEFAULT_PROFILE_DIR` to repo root; replaced raw-HTML substring checks with visible DOM exact-button / `iframe[src*="hcaptcha"]` checks (zero CAPTCHA bypass); `/id/login` redirect check; skip region-locked items; per-item `try/except`; `browser.stop()` in `finally:`; CLI flags & exit codes.
+  6. **Forwarder, Sentinel, SQLite Factory & Core P0s**:
+     - `tg_kindsync_pro.py`: Stopped deleting `.session` files on init errors, stopped deleting live WAL/SHM sidecars and running `chmod 666` (now `0600` + backoff), converted `/kill` to graceful `self.stop_evt.set()`.
+     - `sentinel_observer.py`: Initialized `dashboard = None` before conditional assignment (fixed `UnboundLocalError`).
+     - `devi/memory/sqlite_factory.py`: Added `threading.Lock` + inode-aware WAL cache + `invalidate_wal_cache()`, caller-scoped `busy_timeout`, `as_uri()`, and 7 new hot-path indexes.
+     - `devi/evolution/self_healer.py`: PID-verified lockfile cleanup (stopped deleting live `engine.lock` after 2h!), off-loop `PRAGMA quick_check` with guaranteed close, accurate `NEEDS_ATTENTION` status.
+     - `devi/sandbox/runner.py`: Scrubbed minimal `env` (no `.env` key leaks), `-I` isolated Python, UUID temp files, 256 KB stream caps, process-tree kill & `wait()`.
+     - `devi/tools/file_tools.py`: `is_relative_to()` containment across all methods (including `inspect_logs`), expanded credential/DB deny-list, bounded `deque` log tail.
+     - `devi/operator/deleted_radar.py`: Fixed `chat_id=None` cross-chat leak + chunked `IN` clauses.
+     - `devi/operator/media_downloader.py`: Enabled TLS verification (`nocheckcertificate: False`) + SSRF scheme/private-IP/metadata validation in `download_direct_file()`.
+     - `devi/operator/deep_cloner.py`: Sanitized Tier-2 filenames against path traversal; marked mid-topic cancelled runs as `"cancelled"` instead of `"completed"`.
+     - `fast_transfer.py`: Added `downloaded_bytes < size` truncation check & `flush()`.
+     - `devi/operator/group_scanner.py`: Fixed `normalize_supergroup_chat_id()` length guard (`len(s) >= 12`).
+     - `tools/updater.py`: Fixed ZIP Slip traversal & protected sidecars/env/keys.
+     - `devi/memory/memory_store.py` & `devi/memory/schema.sql`: Per-connection PRAGMAs via `_connect()`, `ON CONFLICT` skill upsert, `AND status='PENDING'` guard, clamped limits, 5 new indexes.
+     - `devi/brain/intent_engine.py`: Word-boundary regexes + negation guards + case-insensitive `Research` fix (no `IndexError`, no `"ram"`→`"telegram"` or `"kill"`→`"skill"`).
+     - `polyglot_accelerator.py` & `devi/operator/polyglot_accelerator.py`: Merged `get_hardware_profile()` and word-boundary regex `(?<![A-Za-z])...(?![A-Za-z])` into root; converted `devi/operator/` copy into thin re-export (eliminates duplicate singletons).
+  7. **Web Dashboard Hardening, Gzip, PWA & Hub 9 APIs (`web_dashboard.py`, `web/static/sw.js`)**:
+     - Auth-gated `/api/status`, `/api/system/telemetry`, `/api/polyglot/status`, `/api/kinddoc/telemetry`; exposed public `/api/healthz`; removed hardcoded `"Amit@123"` (now env `DASHBOARD_ADMIN_PASSWORD` or logged one-time bootstrap secret) & hardcoded `API_ID`/`API_HASH`; fixed `telegram_forward_routes` missing `source_topic_id`; added `/api/devi/chat` + `/api/devi/council` to `admin_only_prefixes`; removed state-mutating `GET /api/devi/adapt`; reused hardened `tma_auth.verify_tma_init_data`; added security headers (`nosniff`, `Referrer-Policy`, `CSP frame-ancestors`) + Gzip middleware.
+     - Added `/sw.js` PWA Service Worker & Hub 9 routes (`/api/enroller/{status,run}`, `/api/games/{status,scan}`, `/api/edu/{status,scan}`, `/api/storage/{status,prune}`).
+  8. **Phase 2 New Autonomous Modules**:
+     - `devi/operator/steam_enroller.py` (Steam `IAuthenticationService` refresh token rotation, `IStoreService/GetAppList/v1` incremental cursor, loopback-guarded ASF IPC bridge, `r/FreeGameFindings.json` & `GamerPower /rss/steam`).
+     - `deploy/asf/docker-compose.asf.yml` (ready ARM64 `linux/arm64` ArchiSteamFarm + `FreePackages` sidecar template, 256 MB cap, loopback-only `127.0.0.1:1242`).
+     - `devi/operator/edu_deals_radar.py` (IndieGala RSS, GOG giveaway claim API, Microsoft Learn JSON catalog API, NCBI Bookshelf RSS, `r/udemyfreebies.json`, `r/FreeEBOOKS.json`, personalization ROI scoring).
+     - `devi/sentinel/storage_sentinel.py` (safe read-only audit + paired-sidecar backup pruning & temp reaper).
+     - `.github/workflows/tests.yml`: Expanded `ruff F821` to `main.py`, `polyglot_accelerator.py`, `tools/`, `tests/`, and added full `pytest` step.
+* **Affected Files**: `.dockerignore`, `.gitignore`, `.github/workflows/tests.yml`, `devi/operator/{crypto_utils,session_vault,udemy_enroller,game_radar,epic_browser_claimer,steam_enroller,edu_deals_radar,telegram_bot,notifier,deleted_radar,media_downloader,deep_cloner,group_scanner,polyglot_accelerator}.py`, `devi/operator/tma/tma_auth.py`, `devi/memory/{sqlite_factory,memory_store,schema.sql}`, `devi/evolution/self_healer.py`, `devi/sandbox/runner.py`, `devi/tools/file_tools.py`, `devi/brain/intent_engine.py`, `devi/sentinel/storage_sentinel.py`, `deploy/asf/docker-compose.asf.yml`, `fast_transfer.py`, `polyglot_accelerator.py`, `sentinel_observer.py`, `tg_kindsync_pro.py`, `tools/updater.py`, `web_dashboard.py`, `web/static/sw.js`, `tests/{test_udemy_enroller,test_game_radar,test_dashboard_deep,test_multi_login,test_phase1_2_upgrades}.py`, `PROJECT_HISTORY_LOG.md`.
+* **Verification**:
+  - `ruff check --select F821 main.py polyglot_accelerator.py tg_kindsync_pro.py fast_transfer.py web_dashboard.py sentinel_observer.py devi/ scripts/ tools/ tests/`: **All checks passed!**
+  - `python tests/run_all_tests.py`: **17 PASSED | 0 FAILED (Total: 17)**
+  - `python -m pytest` (full initial run): `223 passed, 6 failed` (all 6 fixed: 2 expired `2026-12-31` fixtures, 2 `DASHBOARD_ADMIN_PASSWORD` test setups, `polyglot_accelerator` underscore regex, `udemy_enroller` `getattr(r, "text", None)`).
+  - Targeted re-run (`test_game_radar.py`, `test_multi_login.py`, `test_polyglot_accelerator.py`, `test_udemy_enroller.py`, `test_phase1_2_upgrades.py`): **41 passed in 3.88s**.
+
+
+---
+
+## 📅 Log Entry: Saturday, 02 January 2027 | 12:22 AM
+
+### 70. Handlers Double-Exec Fix, ModelRouter Hardening, Dashboard Hub 9 UI, XSS Cleanup, PWA Polish & 6.92 MB Dead Image Diet
+* **Implemented Changes (Strictly Local — Zero Push/Deploy)**:
+  1. **Stopped ~40 Double-Executing Bot Commands (`devi/operator/handlers/{navigation,account,admin,clinical}.py`)**: Returned `True` from every handled branch (so `telegram_bot.py` router fast-path stops falling through into legacy branches); added `html.escape()` on `first_name`/`username`; fixed `_clean_num` regex and added bounds validation on `/burns` (`wt > 0, 0 < tbsa <= 100`) and `/gcs` (`E:1-4, V:1-5, M:1-6`).
+  2. **ModelRouter Hardening (`devi/brain/model_router.py`)**: Filtered cascade strictly to active configured providers, honored requested `category` (`coding`/`reasoning` first instead of always `fast`), forwarded `preferred_model`, added bounded per-call (`12s`) + total (`35s`) timeouts (eliminating 630–675s hangs), and replaced blanket `"RATE_LIMITED"` tagging with accurate `UNCONFIGURED`/`TIMEOUT`/`RATE_LIMITED`/`AUTH_ERROR`/`MODEL_NOT_FOUND`/`ERROR` taxonomy.
+  3. **Dashboard Frontend Security & Lifecycle (`web/static/js/dashboard.js`)**: Removed duplicate weak `escapeHtml()`; fixed XSS sinks (`deleteUser` via `data-username`, `media_filter`, `participants`, strip-rule delete via `data-rule`, error message & terminal log escaping); made `handleLogout()` revoke bearer token via `POST /api/auth/logout`; promoted `terminalPingTimer` to module scope + `CONNECTING` guard; gated initial polls behind existing token & paused intervals when `document.hidden`; registered `/sw.js` Service Worker.
+  4. **Hub 9 UI & Android PWA Polish (`web/templates/index.html`, `web/static/css/dashboard.css`, `web/static/manifest.json`)**: Added `9. Freebies & Enrollers` nav item + Bento Hub 9 panel (`Udemy`, `Games/ASF IPC`, `Edu/Medical CME/Books`, `Storage Sentinel`, ranked personalized items) with strict `escapeHtml` + `https?://` link check; added `viewport-fit=cover`, `apple-touch-icon`, `env(safe-area-inset-*)`, `100dvh`, and maskable manifest metadata.
+  5. **Asset Diet (`web/static/img/`)**: Deleted 11 verified-zero-ref images (`6.92 MB` freed; `icon-192.png`, `icon-512.png`, and `docs/assets/` preserved untouched).
+* **Affected Files**: `devi/operator/handlers/{navigation,account,admin,clinical}.py`, `devi/brain/model_router.py`, `web/templates/index.html`, `web/static/css/dashboard.css`, `web/static/js/dashboard.js`, `web/static/manifest.json`, `web/static/img/` (11 unused removed), `PROJECT_HISTORY_LOG.md`.
+* **Verification**:
+  - `node --check web/static/js/dashboard.js` & `web/static/sw.js`: **JS SYNTAX OK**
+  - `ruff check --select F821 main.py polyglot_accelerator.py tg_kindsync_pro.py fast_transfer.py web_dashboard.py sentinel_observer.py devi/ scripts/ tools/ tests/`: **All checks passed!**
+  - `python tests/run_all_tests.py`: **17 PASSED | 0 FAILED (Total: 17)**
+  - `python -m pytest -q --tb=short`: **229 passed, 3 warnings in 35.93s**
+
+
+---
+
+## 📅 Log Entry: Saturday, 02 January 2027 | 12:29 AM
+
+### 71. Live Oracle VPS Safe Pause → Backup → Deploy → Re-Encrypt → Resume (v2.0 Upgrade)
+* **Safe Backup Artifacts on VPS**:
+  - `db_backups/history_core_backup_Saturday_02-January-2027_12-27AM.sqlite` (`33M` online backup)
+  - `archives/code_backups/pre_v2_upgrade_Saturday_02-January-2027_12-27AM.tar.gz` (`2.4M` rollback archive)
+* **Live Migrations & Actions Executed (Zero `git push` to GitHub)**:
+  1. Deployed `584 KB` bundle (45 updated/new files) to `/home/ubuntu/TG_KindSync_Pro/`, removed 11 dead unused images (`6.92 MB` freed), verified `py_compile`.
+  2. Tightened `chmod 600 .env *.session`; re-encrypted **all 6 legacy plaintext credential columns** (`udemy_auth_config` ×3, `steam_auth_config` ×2, `epic_auth_config` ×1) to Fernet `gAAAAA...` ciphertext and verified roundtrip decryption (`Amit Singh`, `kind_doctor4u1`, `Amit Raj-Put`).
+  3. Created `steam_probe_cache`, `steam_refresh_auth`, `steam_enroller_cursor`, `edu_freebies_history`, `gog_auth_config` tables + **12 performance indexes**.
+  4. Installed & enabled **`tg-edu-radar.service` + `tg-edu-radar.timer` (`4h`)**.
+  5. Resumed all 8 live units (`tg-forwarder`, `tg-kinddoc-bot`, `tg-sentinel`, `tg-warp-proxy`, `tg-udemy-enroller.timer`, `tg-game-radar.timer`, `tg-edu-radar.timer`, `tg-auto-update.timer`).
+* **Smoke Checks**: `healthz=200`, `status(unauth)=401`, `sw.js=200`, `index.html` gzip `240,485 B → 37,560 B` (`84.4%` smaller), first `edu_deals_radar` run indexed `25` official Microsoft Learn `course_cert` items, RAM `1.1Gi / 5.8Gi` (`4.7Gi` avail), Disk `11G / 45G` (`24%`).
+* **Note**: `docker` is not installed on VPS yet, so `deploy/asf/docker-compose.asf.yml` is staged ready-to-launch if Dr. Amit asks for Docker + ArchiSteamFarm ARM64 setup next.

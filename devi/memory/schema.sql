@@ -57,3 +57,9 @@ CREATE TABLE IF NOT EXISTS conversation_history (
     model_used TEXT,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
+
+CREATE INDEX IF NOT EXISTS idx_skills_status ON skills(status);
+CREATE INDEX IF NOT EXISTS idx_lessons_cat_created ON lessons(category, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_benchmarks_name_id ON benchmarks(benchmark_name, id DESC);
+CREATE INDEX IF NOT EXISTS idx_proposals_status_id ON upgrade_proposals(status, id ASC);
+CREATE INDEX IF NOT EXISTS idx_conv_session_id ON conversation_history(session_id, id DESC);

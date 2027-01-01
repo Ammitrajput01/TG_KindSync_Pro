@@ -91,6 +91,7 @@ async def test_streaming_mode_executes_media_when_direct_forward_is_false():
     proc.resolve_topic_id = AsyncMock(return_value=None)
     proc.send_session_headers = AsyncMock()
     proc.check_and_send_subject_header = AsyncMock()
+    proc.thumb.get_input_file = AsyncMock(return_value=None)
 
     video_msg = DummyMessage(msg_id=101, text="Sample Lecture Video", is_video=True)
     item = WorkItem(messages=[video_msg], rule_index=0)
@@ -168,6 +169,7 @@ async def test_streaming_fallback_when_restricted():
     proc.resolve_topic_id = AsyncMock(return_value=None)
     proc.send_session_headers = AsyncMock()
     proc.check_and_send_subject_header = AsyncMock()
+    proc.thumb.get_input_file = AsyncMock(return_value=None)
 
     video_msg = DummyMessage(msg_id=101, text="Sample Lecture Video", is_video=True)
     item = WorkItem(messages=[video_msg], rule_index=0)
@@ -234,6 +236,7 @@ async def test_text_messages_marked_success_and_sent():
     proc.resolve_topic_id = AsyncMock(return_value=None)
     proc.send_session_headers = AsyncMock()
     proc.check_and_send_subject_header = AsyncMock()
+    proc.thumb.get_input_file = AsyncMock(return_value=None)
 
     text_msg = DummyMessage(msg_id=102, text="Notes on Anatomy Chapter 1", is_video=False, is_text=True)
     item = WorkItem(messages=[text_msg], rule_index=0)

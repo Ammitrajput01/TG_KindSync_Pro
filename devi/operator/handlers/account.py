@@ -6,6 +6,7 @@ Architect: Dr. Amit Singh (Kind Doctor) · @Kinddoctor4u
 """
 
 import asyncio
+import html
 from typing import List, Optional
 from devi.operator.session_vault import get_user_linked_session, mask_phone_number, delete_linked_user_session
 
@@ -21,7 +22,7 @@ async def handle_connect(bot, session, chat_id: int, admin_id: int, text: str, m
             "Please wait a few minutes before trying again to prevent Telegram flood restrictions."
         )
         await bot._send_message(session, chat_id, rate_limit_msg, message_thread_id=thread_id)
-        return
+        return True
 
     existing = get_user_linked_session(admin_id)
     if existing:
@@ -41,7 +42,7 @@ async def handle_connect(bot, session, chat_id: int, admin_id: int, text: str, m
             ]
         }
         await bot._send_message(session, chat_id, already_msg, reply_markup=markup, message_thread_id=thread_id)
-        return
+        return True
 
     if chat_id < 0:
         guide_dm = (
@@ -50,7 +51,7 @@ async def handle_connect(bot, session, chat_id: int, admin_id: int, text: str, m
             f"👉 <a href=\"https://t.me/{bot.bot_username}?start=connect\"><b>Click Here to Connect Account Securely in DM</b></a>"
         )
         await bot._send_message(session, chat_id, guide_dm, message_thread_id=thread_id)
-        return
+        return True
 
     attempts.append(now)
     bot.connect_rate_limits[admin_id] = attempts
@@ -82,6 +83,7 @@ async def handle_connect(bot, session, chat_id: int, admin_id: int, text: str, m
         ]
     }
     await bot._send_message(session, chat_id, consent_text, reply_markup=markup, message_thread_id=thread_id)
+    return True
 
 async def handle_myaccount(bot, session, chat_id: int, admin_id: int, text: str, message: Optional[dict], parts: List[str]):
     thread_id = message.get("message_thread_id") if message else None
@@ -98,11 +100,11 @@ async def handle_myaccount(bot, session, chat_id: int, admin_id: int, text: str,
             ]
         }
         await bot._send_message(session, chat_id, not_conn, reply_markup=markup, message_thread_id=thread_id)
-        return
+        return True
 
     masked_phone = mask_phone_number(existing.get("phone", ""))
-    first_name = existing.get("first_name", "Telegram User")
-    conn_time = existing.get("connected_at", "Recently")
+    first_name = html.escape(str(existing.get("first_name", "Telegram User")))
+    conn_time = html.escape(str(existing.get("connected_at", "Recently")))
     
     detail_msg = (
         "👤 <b>Your Connected Account Details:</b> 🩺\n"
@@ -121,6 +123,7 @@ async def handle_myaccount(bot, session, chat_id: int, admin_id: int, text: str,
         ]
     }
     await bot._send_message(session, chat_id, detail_msg, reply_markup=markup, message_thread_id=thread_id)
+    return True
 
 async def handle_disconnect(bot, session, chat_id: int, admin_id: int, text: str, message: Optional[dict], parts: List[str]):
     thread_id = message.get("message_thread_id") if message else None
@@ -134,6 +137,7 @@ async def handle_disconnect(bot, session, chat_id: int, admin_id: int, text: str
     else:
         msg = "ℹ️ No active connected session was found for your account."
     await bot._send_message(session, chat_id, msg, message_thread_id=thread_id)
+    return True
 
 def register_account_handlers(router):
     router.register(["/connect", "/linkaccount", "/connectaccount", "/login"], handle_connect, "Connect Telegram User Account", "account")

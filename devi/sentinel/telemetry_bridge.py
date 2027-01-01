@@ -147,6 +147,7 @@ def collect_briefing_telemetry(db_path: Path = DB_FILE) -> Dict[str, Any]:
         "disk_str": "N/A",
         "cpu_str": "N/A",
         "udemy_line": "N/A",
+        "games_line": "N/A",
         "active_file": "Idle",
         "file_eta_str": "N/A",
         "services_line": "N/A",
@@ -247,6 +248,12 @@ def collect_briefing_telemetry(db_path: Path = DB_FILE) -> Dict[str, Any]:
         result["udemy_line"] = f"✅ {ust.get('total_enrolled', 0)} enrolled | ♻️ {ust.get('total_owned', 0)} owned | 📦 {ust.get('total_tracked', 0)} tracked"
     except Exception:
         pass
+    try:
+        from devi.operator.game_radar import get_game_radar_stats
+        gst = get_game_radar_stats(db_path=db_path)
+        result["games_line"] = f"✅ {gst.get('total_claimed', 0)} claimed ({gst.get('today_claimed', 0)} today) | 📦 {gst.get('total_tracked', 0)} tracked ({gst.get('today_discovered', 0)} new)"
+    except Exception:
+        pass
     with suppress(Exception):
         dlq_p = Path("logs") / "dead_letter.jsonl"
         if dlq_p.exists():
@@ -255,7 +262,7 @@ def collect_briefing_telemetry(db_path: Path = DB_FILE) -> Dict[str, Any]:
         with suppress(Exception):
             import subprocess
             svcs = []
-            for sn, lbl in (("tg-kinddoc-bot", "Bot"), ("tg-sentinel", "Sentinel"), ("tg-warp-proxy", "WARP"), ("tg-udemy-enroller.timer", "Udemy8h")):
+            for sn, lbl in (("tg-kinddoc-bot", "Bot"), ("tg-sentinel", "Sentinel"), ("tg-warp-proxy", "WARP"), ("tg-udemy-enroller.timer", "Udemy8h"), ("tg-game-radar.timer", "Games6h")):
                 r_s = subprocess.run(["systemctl", "is-active", sn], capture_output=True, text=True, timeout=2)
                 svcs.append(f"{lbl}:{'🟢' if (r_s.stdout or '').strip() == 'active' else '🔴'}")
             result["services_line"] = " | ".join(svcs)

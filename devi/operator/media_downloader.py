@@ -285,7 +285,7 @@ class MediaDownloaderEngine:
             "quiet": True,
             "no_warnings": True,
             "extract_flat": False,
-            "nocheckcertificate": True,
+            "nocheckcertificate": False,
             "ignoreerrors": True,
             "logtostderr": False,
             "outtmpl": str(self.download_dir / "%(title).100B-%(id)s.%(ext)s"),
@@ -617,7 +617,25 @@ class MediaDownloaderEngine:
         session: Optional[aiohttp.ClientSession] = None,
         progress_callback=None
     ) -> Dict[str, Any]:
-        """Downloads direct HTTP/HTTPS media/document links with chunk streaming."""
+        """Downloads direct HTTP/HTTPS media/document links with SSRF validation & chunk streaming."""
+        import ipaddress
+        import socket
+        from urllib.parse import urlparse
+
+        parsed = urlparse((url or "").strip())
+        if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
+            return {"ok": False, "error": "Blocked unsafe URL scheme (only http/https allowed)."}
+        host = parsed.hostname.strip().lower()
+        if host in ("localhost", "metadata.google.internal"):
+            return {"ok": False, "error": "Blocked loopback/metadata host."}
+        try:
+            for info in socket.getaddrinfo(host, None):
+                ip = ipaddress.ip_address(info[4][0])
+                if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
+                    return {"ok": False, "error": f"Blocked non-public IP target ({ip})."}
+        except Exception as exc:
+            return {"ok": False, "error": f"Host validation failed: {exc}"}
+
         own_session = False
         if session is None:
             session = aiohttp.ClientSession()
@@ -626,7 +644,7 @@ class MediaDownloaderEngine:
         try:
             parsed_name = url.split("?")[0].split("/")[-1] or "downloaded_file.bin"
             clean_name = sanitize_filename(parsed_name)
-            target_path = self.download_dir / f"{int(time.time())}_{clean_name}"
+            target_path = self.download_dir / f"{int(time.time() * 1000)}_{clean_name}"
 
             # HLS / .m3u8 direct stream remux via FFmpeg
             if is_hls_url(url) and self.ffmpeg_exe:

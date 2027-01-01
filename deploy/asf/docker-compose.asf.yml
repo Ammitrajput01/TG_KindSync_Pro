@@ -1,0 +1,22 @@
+# ArchiSteamFarm (ASF) ARM64 + FreePackages Plugin Sidecar
+# Ready for Oracle Cloud VPS (linux/arm64, 1 vCPU, 5.8 GiB RAM).
+# IPC is strictly bound to loopback (127.0.0.1:1242) — NEVER exposed publicly.
+# Deploy ONLY when Dr. Amit explicitly approves VPS setup.
+
+services:
+  archisteamfarm:
+    image: justarchi/archisteamfarm:latest
+    container_name: kinddoc-asf
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:1242:1242"
+    volumes:
+      - ./config:/app/config
+      - ./plugins:/app/plugins
+    environment:
+      - ASF_CRYPTKEY=${ASF_CRYPTKEY:-}
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+

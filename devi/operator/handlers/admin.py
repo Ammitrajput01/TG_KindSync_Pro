@@ -12,17 +12,19 @@ async def handle_strip_words(bot, session, chat_id: int, admin_id: int, text: st
     thread_id = message.get("message_thread_id") if message else None
     card_text, kb = bot._build_strip_words_card_data(admin_id, page=1)
     await bot._send_message(session, chat_id, card_text, reply_markup=kb, disable_web_page_preview=True, message_thread_id=thread_id)
+    return True
 
 async def handle_pacing(bot, session, chat_id: int, admin_id: int, text: str, message: Optional[dict], parts: List[str]):
     thread_id = message.get("message_thread_id") if message else None
     card_text, kb = bot._build_pacing_card_data(admin_id)
     await bot._send_message(session, chat_id, card_text, reply_markup=kb, disable_web_page_preview=True, message_thread_id=thread_id)
+    return True
 
 async def handle_polyglot(bot, session, chat_id: int, admin_id: int, text: str, message: Optional[dict], parts: List[str]):
     thread_id = message.get("message_thread_id") if message else None
     if not bot.is_admin(admin_id):
         await bot._send_message(session, chat_id, "⛔ Restricted to Master Admins.", message_thread_id=thread_id)
-        return
+        return True
 
     try:
         from devi.operator.polyglot_accelerator import get_acceleration_status
@@ -59,6 +61,7 @@ async def handle_polyglot(bot, session, chat_id: int, admin_id: int, text: str, 
         ]
     }
     await bot._send_message(session, chat_id, polyglot_card, reply_markup=accel_kb, message_thread_id=thread_id)
+    return True
 
 def register_admin_handlers(router):
     router.register(["/strip", "/stripwords", "/striplist", "/stripcard"], handle_strip_words, "Strip Words & Watermark Studio", "admin")

@@ -29,10 +29,15 @@ def test_duckdb_vector_scanner_singleton():
     assert scanner is not None
     assert scanner is DuckDBVectorScanner.get_instance()
 
-def test_duckdb_vector_scan_ids_fallback(tmp_path):
+def test_duckdb_vector_scan_ids_fallback(tmp_path=None):
+    import os, tempfile
     scanner = DuckDBVectorScanner.get_instance()
     # Test with non-existent or temporary path - should gracefully return empty set without crashing
-    res = scanner.check_duplicate_ids(str(tmp_path / "non_existent_history.sqlite"), 123456, [1, 2, 3])
+    if tmp_path is None:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+            res = scanner.check_duplicate_ids(os.path.join(td, "non_existent_history.sqlite"), 123456, [1, 2, 3])
+    else:
+        res = scanner.check_duplicate_ids(str(tmp_path / "non_existent_history.sqlite"), 123456, [1, 2, 3])
     assert isinstance(res, set)
     assert len(res) == 0
 

@@ -107,74 +107,84 @@ class ModelRouter:
         user_prompt: str,
         history: Optional[List[Dict[str, str]]] = None,
         category: str = "general",
-        preferred_provider: Optional[str] = None
+        preferred_provider: Optional[str] = None,
+        preferred_model: Optional[str] = None,
+        total_timeout_sec: float = 35.0,
     ) -> Dict[str, Any]:
         """
-        Query through Universal Free AI Hub with intelligent multi-tier 12-provider auto-failover,
-        latency tracking, and graceful Devi Ji local core reasoning.
+        Query through Universal Free AI Hub with active-provider filtering, category-aware
+        ordering, preferred_model passthrough, bounded total deadline, and accurate error taxonomy.
         """
+        import asyncio
         start_time = time.perf_counter()
 
         if FREE_AI_HUB_AVAILABLE and self.client:
             full_prompt = user_prompt
             if history:
-                conv_lines = []
-                for h in history:
-                    role = h.get("role", "user").capitalize()
-                    conv_lines.append(f"{role}: {h.get('content', '')}")
+                conv_lines = [
+                    f"{h.get('role', 'user').capitalize()}: {h.get('content', '')}"
+                    for h in history
+                ]
                 full_prompt = "\n".join(conv_lines) + f"\nUser: {user_prompt}"
 
-            # Dynamic Universal 12-Provider Cascade (16 Flagship Models)
+            active_map = self._detect_available_providers()
             fallback_attempts = []
             if preferred_provider:
-                fallback_attempts.append((category, preferred_provider))
+                fallback_attempts.append((category, preferred_provider.lower()))
 
-            # Tier 1: Ultra-Fast Wafer & LPU (Groq, Cerebras, SambaNova)
-            fallback_attempts.extend([
-                ("fast", "groq"),
-                ("fast", "cerebras"),
-                ("fast", "sambanova"),
-            ])
-            # Tier 2: Coding, Clinical & Deep Reasoning (Mistral Codestral, DeepSeek)
-            fallback_attempts.extend([
-                ("coding", "mistral"),
-                ("reasoning", "deepseek"),
-                ("coding", "siliconflow"),
-            ])
-            # Tier 3: Multimodal & 1M Context (Google Gemini)
-            fallback_attempts.extend([
-                ("general", "gemini"),
-                ("reasoning", "gemini"),
-            ])
-            # Tier 4: Enterprise Hubs & Aggregators (NVIDIA NIM, OpenRouter)
-            fallback_attempts.extend([
-                ("reasoning", "nvidia"),
-                ("general", "openrouter"),
-                ("coding", "openrouter"),
-            ])
-            # Tier 5: Edge & Zero-Auth Mesh (Cloudflare, HuggingFace, FreeLLMAPI)
-            fallback_attempts.extend([
-                ("fast", "cloudflare"),
-                ("general", "huggingface"),
-                ("general", "freellmapi"),
-            ])
+            # Honor requested category first instead of always forcing 'fast'
+            if category in ("coding", "reasoning"):
+                fallback_attempts.extend([
+                    (category, "mistral"),
+                    (category, "deepseek"),
+                    (category, "groq"),
+                    (category, "gemini"),
+                    (category, "openrouter"),
+                    (category, "siliconflow"),
+                    (category, "nvidia"),
+                ])
+            else:
+                fallback_attempts.extend([
+                    ("fast", "groq"),
+                    ("fast", "cerebras"),
+                    ("fast", "sambanova"),
+                    ("coding", "mistral"),
+                    ("reasoning", "deepseek"),
+                    ("general", "gemini"),
+                    ("general", "openrouter"),
+                    ("reasoning", "nvidia"),
+                    ("coding", "siliconflow"),
+                    ("fast", "cloudflare"),
+                    ("general", "huggingface"),
+                    ("general", "freellmapi"),
+                ])
 
-            last_error = None
             tried = set()
+            deadline = time.monotonic() + max(5.0, total_timeout_sec)
 
             for cat, prov in fallback_attempts:
+                if time.monotonic() >= deadline:
+                    logger.debug("ModelRouter total deadline reached; falling back to local core.")
+                    break
+                if active_map and not active_map.get(prov, False):
+                    if prov in PROVIDER_VITALITY:
+                        PROVIDER_VITALITY[prov]["status"] = "UNCONFIGURED"
+                    continue
                 attempt_key = f"{cat}:{prov}"
                 if attempt_key in tried:
                     continue
                 tried.add(attempt_key)
-
+                rem_sec = max(2.0, min(12.0, deadline - time.monotonic()))
                 try:
-                    res = await self.client.query(
-                        prompt=full_prompt,
-                        system_prompt=system_prompt,
-                        category=cat,
-                        provider=prov
-                    )
+                    query_kwargs: Dict[str, Any] = {
+                        "prompt": full_prompt,
+                        "system_prompt": system_prompt,
+                        "category": cat,
+                        "provider": prov,
+                    }
+                    if preferred_model and (not preferred_provider or prov == preferred_provider.lower()):
+                        query_kwargs["model"] = preferred_model
+                    res = await asyncio.wait_for(self.client.query(**query_kwargs), timeout=rem_sec)
                     latency = round(res.latency_ms, 1)
                     p_name = (res.provider or "unknown").lower()
                     if p_name in PROVIDER_VITALITY:
@@ -182,21 +192,31 @@ class ModelRouter:
                         PROVIDER_VITALITY[p_name]["latency_ms"] = latency
                         PROVIDER_VITALITY[p_name]["last_used"] = time.time()
                         PROVIDER_VITALITY[p_name]["error"] = None
-
                     return {
                         "provider": res.provider,
                         "model": res.model,
                         "content": res.text,
                         "text": res.text,
                         "elapsed_ms": latency,
-                        "status": "success"
+                        "status": "success",
                     }
+                except asyncio.TimeoutError:
+                    if prov in PROVIDER_VITALITY:
+                        PROVIDER_VITALITY[prov]["status"] = "TIMEOUT"
+                        PROVIDER_VITALITY[prov]["error"] = f"Timeout ({rem_sec:.1f}s)"
                 except Exception as e:
-                    last_error = str(e)
-                    if prov and prov.lower() in PROVIDER_VITALITY:
-                        PROVIDER_VITALITY[prov.lower()]["status"] = "RATE_LIMITED"
-                        PROVIDER_VITALITY[prov.lower()]["error"] = str(e)
-                    logger.debug(f"Provider {prov} attempt failed: {e}. Trying next...")
+                    msg = str(e)
+                    low = msg.lower()
+                    status_tag = (
+                        "RATE_LIMITED" if "429" in low or "rate" in low else
+                        "AUTH_ERROR" if "401" in low or "403" in low or "api key" in low else
+                        "MODEL_NOT_FOUND" if "404" in low or "not found" in low else
+                        "ERROR"
+                    )
+                    if prov in PROVIDER_VITALITY:
+                        PROVIDER_VITALITY[prov]["status"] = status_tag
+                        PROVIDER_VITALITY[prov]["error"] = msg[:200]
+                    logger.debug(f"Provider {prov} ({status_tag}): {msg}. Trying next...")
 
         # Fallback: Devi Ji Local Enlightened Core
         elapsed_ms = round((time.perf_counter() - start_time) * 1000, 1)
@@ -221,12 +241,14 @@ class ModelRouter:
         user_p = prompt or kwargs.get("user_prompt", "")
         category = kwargs.get("category", "general")
         preferred = kwargs.get("provider") or kwargs.get("preferred_provider")
+        preferred_model = kwargs.get("preferred_model") or kwargs.get("model")
         res = await self.generate_response(
             system_prompt=system_prompt,
             user_prompt=user_p,
             history=history,
             category=category,
-            preferred_provider=preferred
+            preferred_provider=preferred,
+            preferred_model=preferred_model,
         )
         if "text" not in res:
             res["text"] = res.get("content", "")

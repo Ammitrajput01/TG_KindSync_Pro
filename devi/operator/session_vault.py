@@ -21,12 +21,12 @@ from dotenv import load_dotenv, set_key
 from telethon import TelegramClient
 from telethon.sessions import StringSession
 
-try:
-    from cryptography.fernet import Fernet
-    _HAS_FERNET = True
-except ImportError:
-    Fernet = None
-    _HAS_FERNET = False
+from devi.memory.sqlite_factory import sqlite_session
+from devi.operator.crypto_utils import (
+    _HAS_FERNET,
+    ensure_strict_file_permissions,
+    get_fernet_cipher as _shared_get_fernet_cipher,
+)
 
 logger = logging.getLogger("SessionVault")
 
@@ -34,12 +34,14 @@ ROOT_DIR = Path(__file__).resolve().parent.parent.parent
 load_dotenv(ROOT_DIR / ".env")
 
 try:
-    API_ID = int(str(os.getenv("API_ID", "36193727")).strip().strip("'").strip('"'))
+    API_ID = int(str(os.getenv("API_ID", "0")).strip().strip("'").strip('"') or "0")
 except (ValueError, TypeError):
-    API_ID = 36193727
-API_HASH = os.getenv("API_HASH", "fef19b9b1434a3e66b009fd31053200b").strip()
-if not API_HASH or "hash" in API_HASH.lower():
-    API_HASH = "fef19b9b1434a3e66b009fd31053200b"
+    API_ID = 0
+API_HASH = os.getenv("API_HASH", "").strip().strip("'").strip('"')
+if API_HASH and "hash" in API_HASH.lower():
+    API_HASH = ""
+if not API_ID or not API_HASH:
+    logger.warning("[!] API_ID/API_HASH not configured in environment; MTProto vault connects will fail closed.")
 BOT_TOKEN = os.getenv("DEVI_TELEGRAM_BOT_TOKEN", "").strip().strip("'").strip('"')
 
 SESSION_STRING_FILE = ROOT_DIR / "data" / "session_string.txt"
@@ -60,32 +62,22 @@ WORKER_SESSION_POOL: List[str] = ["session_account2", "session_account3", "sessi
 # ---------------------------------------------------------------------------
 
 def get_fernet_cipher():
-    """Retrieves or auto-generates a persistent Fernet encryption key from .env."""
+    """Retrieves persistent Fernet cipher without ever overwriting an existing invalid key."""
     if not _HAS_FERNET:
         return None
-    key = os.getenv("FERNET_KEY") or os.getenv("ENCRYPTION_KEY")
-    if not key or len(key.strip()) < 32:
-        key = Fernet.generate_key().decode("utf-8")
-        env_path = ROOT_DIR / ".env"
-        if env_path.exists():
-            with suppress(Exception):
-                set_key(str(env_path), "FERNET_KEY", key)
-        os.environ["FERNET_KEY"] = key
-    else:
-        key = key.strip()
-    return Fernet(key.encode("utf-8") if isinstance(key, str) else key)
+    try:
+        return _shared_get_fernet_cipher(create_if_missing=True)
+    except RuntimeError as exc:
+        logger.error(f"[!] Fernet key error: {exc}")
+        return None
+
 
 def encrypt_session_string(raw_session: str) -> str:
-    """Encrypts raw StringSession to Fernet ciphertext token."""
+    """Encrypts raw StringSession to Fernet ciphertext token (fails closed if Fernet unavailable)."""
     if not raw_session:
         return ""
-    if _HAS_FERNET:
-        cipher = get_fernet_cipher()
-        if cipher:
-            return cipher.encrypt(raw_session.strip().encode("utf-8")).decode("utf-8")
-    # Base64 fallback if cryptography is not installed
-    import base64
-    return "b64:" + base64.b64encode(raw_session.strip().encode("utf-8")).decode("utf-8")
+    cipher = _shared_get_fernet_cipher(create_if_missing=True)
+    return cipher.encrypt(raw_session.strip().encode("utf-8")).decode("utf-8")
 
 def decrypt_session_string(encrypted_token: str) -> Optional[str]:
     """Decrypts Fernet ciphertext token back to raw StringSession."""
@@ -137,45 +129,62 @@ def get_persisted_session_string() -> Optional[str]:
     return None
 
 def save_persisted_session_string(s_str: str):
-    """Saves valid StringSession string to .env and data directory for permanent cross-process use."""
+    """Saves valid StringSession string to .env and data directory with strict 0600 permissions."""
     if not s_str or len(s_str) < 50:
         return
     SESSION_STRING_FILE.parent.mkdir(parents=True, exist_ok=True)
     with suppress(Exception):
         SESSION_STRING_FILE.write_text(s_str.strip(), encoding="utf-8")
+        ensure_strict_file_permissions(SESSION_STRING_FILE)
     env_path = ROOT_DIR / ".env"
     if env_path.exists():
         with suppress(Exception):
             set_key(str(env_path), "TELEGRAM_STRING_SESSION", s_str.strip())
+            ensure_strict_file_permissions(env_path)
     os.environ["TELEGRAM_STRING_SESSION"] = s_str.strip()
 
-async def export_session_file_to_string(session_file_path: Path) -> Optional[str]:
-    """Extracts base64 StringSession from an existing SQLite .session file with lock-free ephemeral isolation."""
-    if not session_file_path.exists() or session_file_path.stat().st_size == 0:
+
+async def export_session_file_to_string(session_file_path: Path, persist_global: bool = False) -> Optional[str]:
+    """Extracts base64 StringSession from an existing SQLite .session file using online SQLite backup."""
+    if not session_file_path.exists() or session_file_path.stat().st_size == 0 or not API_ID or not API_HASH:
         return None
-    
+
     stem = session_file_path.stem
-    temp_stem = f"temp_vault_export_{stem}_{os.getpid()}_{int(asyncio.get_event_loop().time()*1000) if asyncio.get_event_loop().is_running() else os.getpid()}"
+    temp_stem = f"temp_vault_export_{stem}_{os.getpid()}_{id(asyncio.current_task())}"
     temp_sess = ROOT_DIR / f"{temp_stem}.session"
+    client = None
     try:
-        shutil.copy2(session_file_path, temp_sess)
-        for ext in ["-journal", "-wal", "-shm"]:
-            j_file = ROOT_DIR / f"{stem}.session{ext}"
-            if j_file.exists():
-                with suppress(Exception):
-                    shutil.copy2(j_file, ROOT_DIR / f"{temp_stem}.session{ext}")
-        
-        client = TelegramClient(str(ROOT_DIR / temp_stem), API_ID, API_HASH, device_model="Samsung Galaxy S24 Ultra", system_version="Android 14", app_version="10.14.5")
+        # Use SQLite online backup API to avoid torn reads under WAL concurrency
+        src_conn = sqlite3.connect(f"{session_file_path.resolve().as_uri()}?mode=ro", uri=True, timeout=10.0)
+        try:
+            dst_conn = sqlite3.connect(str(temp_sess), timeout=10.0)
+            try:
+                src_conn.backup(dst_conn)
+            finally:
+                dst_conn.close()
+        finally:
+            src_conn.close()
+
+        client = TelegramClient(
+            str(ROOT_DIR / temp_stem),
+            API_ID,
+            API_HASH,
+            device_model="Samsung Galaxy S24 Ultra",
+            system_version="Android 14",
+            app_version="10.14.5",
+        )
         await client.connect()
         if await client.is_user_authorized():
             s_str = StringSession.save(client.session)
-            await client.disconnect()
-            save_persisted_session_string(s_str)
+            if persist_global:
+                save_persisted_session_string(s_str)
             return s_str
-        await client.disconnect()
     except Exception as e:
         logger.warning(f"[!] Session Vault export error: {e}")
     finally:
+        if client is not None:
+            with suppress(Exception):
+                await client.disconnect()
         with suppress(Exception):
             temp_sess.unlink(missing_ok=True)
             for ext in ["-journal", "-wal", "-shm"]:
@@ -189,7 +198,7 @@ async def export_session_file_to_string(session_file_path: Path) -> Optional[str
 def init_linked_sessions_table():
     """Initializes the multi-tenant encrypted session table with full schema migrations."""
     try:
-        with sqlite3.connect(DB_PATH, timeout=30.0) as conn:
+        with sqlite_session(DB_PATH, timeout=30.0) as conn:
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS telegram_linked_sessions (
                     user_id INTEGER PRIMARY KEY,
@@ -203,11 +212,8 @@ def init_linked_sessions_table():
                     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 )
             """)
-            # Schema self-healing for legacy tables missing connected_at
-            try:
+            with suppress(Exception):
                 conn.execute("ALTER TABLE telegram_linked_sessions ADD COLUMN connected_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP")
-            except Exception:
-                pass
             conn.commit()
     except Exception as e:
         logger.warning(f"[!] Warning initializing telegram_linked_sessions: {e}")
@@ -217,10 +223,10 @@ init_linked_sessions_table()
 def get_user_linked_session(user_id: int) -> Optional[str]:
     """Retrieves and decrypts active StringSession strictly for a specific Telegram User ID."""
     try:
-        with sqlite3.connect(DB_PATH, timeout=20.0) as conn:
+        with sqlite_session(DB_PATH, timeout=20.0, read_only=True) as conn:
             row = conn.execute(
-                "SELECT session_string FROM telegram_linked_sessions WHERE user_id = ? AND is_active = 1", 
-                (user_id,)
+                "SELECT session_string FROM telegram_linked_sessions WHERE user_id = ? AND is_active = 1",
+                (user_id,),
             ).fetchone()
             if row and row[0]:
                 return decrypt_session_string(row[0])
@@ -234,9 +240,9 @@ def save_linked_user_session(user_id: int, phone: str, session_str: str, name: s
         return False
     try:
         encrypted_token = encrypt_session_string(session_str)
-        with sqlite3.connect(DB_PATH, timeout=30.0) as conn:
+        with sqlite_session(DB_PATH, timeout=30.0, immediate=True) as conn:
             conn.execute("""
-                INSERT OR REPLACE INTO telegram_linked_sessions 
+                INSERT OR REPLACE INTO telegram_linked_sessions
                 (user_id, phone_number, account_name, username, session_string, is_active, connected_at, updated_at)
                 VALUES (?, ?, ?, ?, ?, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
             """, (user_id, phone.strip(), name.strip(), username.strip(), encrypted_token))
@@ -252,7 +258,6 @@ def delete_linked_user_session(user_id: int) -> bool:
     Deletes user session from database, disconnects any active clients,
     and cancels running jobs gracefully.
     """
-    # 1. Disconnect active Telethon client instances for this user
     active_clients = _active_user_clients.pop(user_id, [])
     try:
         running_loop = asyncio.get_running_loop()
@@ -263,15 +268,13 @@ def delete_linked_user_session(user_id: int) -> bool:
             with suppress(Exception):
                 running_loop.create_task(c.disconnect())
 
-    # 2. Stop running jobs for this user gracefully
     running_tasks = _running_user_jobs.pop(user_id, [])
     for task in running_tasks:
         if not task.done():
             task.cancel()
 
-    # 3. Remove row from database
     try:
-        with sqlite3.connect(DB_PATH, timeout=30.0) as conn:
+        with sqlite_session(DB_PATH, timeout=30.0, immediate=True) as conn:
             conn.execute("DELETE FROM telegram_linked_sessions WHERE user_id = ?", (user_id,))
             conn.commit()
             logger.info(f"🗑️ Successfully deleted session and disconnected client for user {user_id}")
@@ -282,14 +285,14 @@ def delete_linked_user_session(user_id: int) -> bool:
 
 def register_user_job_task(user_id: int, task: asyncio.Task):
     """Registers a background scan/clone task for graceful lifecycle management."""
-    if user_id not in _running_user_jobs:
-        _running_user_jobs[user_id] = []
-    _running_user_jobs[user_id].append(task)
+    pruned = [t for t in _running_user_jobs.get(user_id, []) if not t.done()]
+    pruned.append(task)
+    _running_user_jobs[user_id] = pruned
 
 def get_all_active_linked_sessions() -> list:
     """Returns all active linked user sessions (metadata only, session decrypted on demand)."""
     try:
-        with sqlite3.connect(DB_PATH, timeout=20.0) as conn:
+        with sqlite_session(DB_PATH, timeout=20.0, read_only=True) as conn:
             conn.row_factory = sqlite3.Row
             rows = conn.execute(
                 "SELECT user_id, phone_number, account_name, username, connected_at FROM telegram_linked_sessions WHERE is_active = 1"
@@ -335,7 +338,7 @@ async def get_user_client(telegram_user_id: int) -> Optional[TelegramClient]:
             return c
         await c.disconnect()
         # Mark inactive if revoked in Telegram app
-        with sqlite3.connect(DB_PATH, timeout=20.0) as conn:
+        with sqlite_session(DB_PATH, timeout=20.0, immediate=True) as conn:
             conn.execute("UPDATE telegram_linked_sessions SET is_active = 0 WHERE user_id = ?", (telegram_user_id,))
             conn.commit()
     except Exception as e:
@@ -344,83 +347,109 @@ async def get_user_client(telegram_user_id: int) -> Optional[TelegramClient]:
 
 async def get_vault_client_for_target(preferred_user_id: Optional[int] = None) -> Tuple[TelegramClient, str]:
     """
-    Resolves an authorized MTProto Client.
-    - If preferred_user_id is provided, strictly checks that user's linked account.
-    - If non-master user, allocates from independent Worker Session Pool (never borrows master session).
-    - If Master Admin (Kind Doctor), accesses system master session_forwarder.
-    - Fallback: Bot Token Client.
+    Resolves an authorized MTProto Client with strict fail-closed tenant isolation.
+    - Never escalates anonymous bot (1087968824), negative chat IDs, or None/0 to Master Admin.
+    - Worker pool extractions never overwrite the global Master StringSession.
     """
-    MASTER_ADMIN_IDS = {1553619403, 759038032}
-    if preferred_user_id and (int(preferred_user_id) == 1087968824 or int(preferred_user_id) < 0):
-        preferred_user_id = 1553619403
-    is_master = (preferred_user_id in MASTER_ADMIN_IDS) if preferred_user_id else True
+    if not API_ID or not API_HASH:
+        raise RuntimeError("API_ID and API_HASH must be configured in environment before connecting MTProto.")
+    uid_int = int(preferred_user_id) if preferred_user_id is not None else None
+    is_master = bool(uid_int is not None and uid_int > 0 and uid_int in MASTER_ADMIN_IDS)
 
     # 1. Check preferred user's isolated session
-    if preferred_user_id:
-        user_c = await get_user_client(preferred_user_id)
+    if uid_int is not None and uid_int > 0:
+        user_c = await get_user_client(uid_int)
         if user_c:
             return user_c, "user"
 
-    # 2. For non-master users, allocate from autonomous Worker Session Pool
+    # 2. For non-master / anonymous / unspecified callers, allocate from Worker Pool (persist_global=False!)
     if not is_master:
-        worker_pool = ["session_account2", "session_account3", "session_bot_scanner", "session_scanner"]
-        for w_stem in worker_pool:
+        for w_stem in WORKER_SESSION_POOL:
             w_path = ROOT_DIR / f"{w_stem}.session"
             if w_path.exists() and w_path.stat().st_size > 0:
-                extracted = await export_session_file_to_string(w_path)
+                extracted = await export_session_file_to_string(w_path, persist_global=False)
                 if extracted:
+                    w_client = None
                     try:
-                        w_client = TelegramClient(StringSession(extracted), API_ID, API_HASH, device_model="Samsung Galaxy S24 Ultra", system_version="Android 14", app_version="10.14.5")
+                        w_client = TelegramClient(
+                            StringSession(extracted), API_ID, API_HASH,
+                            device_model="Samsung Galaxy S24 Ultra", system_version="Android 14", app_version="10.14.5",
+                        )
                         await w_client.connect()
                         if await w_client.is_user_authorized():
                             return w_client, "worker"
                         await w_client.disconnect()
                     except Exception:
-                        pass
-        # Do not borrow master session for third-party user; fallback to Bot token
+                        if w_client is not None:
+                            with suppress(Exception):
+                                await w_client.disconnect()
+        if not BOT_TOKEN:
+            raise RuntimeError("DEVI_TELEGRAM_BOT_TOKEN is missing; cannot fall back to Bot client.")
         bot_client = TelegramClient(StringSession(), API_ID, API_HASH)
         await bot_client.start(bot_token=BOT_TOKEN)
         return bot_client, "bot"
 
-    # 3. For Master Admin (Kind Doctor): Check global System Master StringSession
+    # 3. For verified Master Admin ONLY: Check global System Master StringSession
     s_str = get_persisted_session_string()
     if s_str:
+        client = None
         try:
-            client = TelegramClient(StringSession(s_str), API_ID, API_HASH, device_model="Samsung Galaxy S24 Ultra", system_version="Android 14", app_version="10.14.5")
+            client = TelegramClient(
+                StringSession(s_str), API_ID, API_HASH,
+                device_model="Samsung Galaxy S24 Ultra", system_version="Android 14", app_version="10.14.5",
+            )
             await client.connect()
             if await client.is_user_authorized():
                 return client, "user"
             await client.disconnect()
         except Exception as e:
+            if client is not None:
+                with suppress(Exception):
+                    await client.disconnect()
             logger.warning(f"[!] Master StringSession connect warning: {e}")
 
-    # 4. For Master Admin: Extract from candidate system session files on disk
+    # 4. For verified Master Admin: Extract from candidate system session files on disk
     candidate_sessions = [
         "session_account_9403",
         "session_forwarder",
         "session_scanner",
         "session_account_9081",
-        "session_user"
+        "session_user",
     ]
     for sess_stem in candidate_sessions:
         f_path = ROOT_DIR / f"{sess_stem}.session"
         if f_path.exists() and f_path.stat().st_size > 0:
-            extracted_str = await export_session_file_to_string(f_path)
+            extracted_str = await export_session_file_to_string(f_path, persist_global=True)
             if extracted_str:
+                client = None
                 try:
-                    client = TelegramClient(StringSession(extracted_str), API_ID, API_HASH, device_model="Samsung Galaxy S24 Ultra", system_version="Android 14", app_version="10.14.5")
+                    client = TelegramClient(
+                        StringSession(extracted_str), API_ID, API_HASH,
+                        device_model="Samsung Galaxy S24 Ultra", system_version="Android 14", app_version="10.14.5",
+                    )
                     await client.connect()
                     if await client.is_user_authorized():
                         return client, "user"
                     await client.disconnect()
                 except Exception:
-                    pass
+                    if client is not None:
+                        with suppress(Exception):
+                            await client.disconnect()
 
     # 5. Final Fallback to Bot Token Client
+    if not BOT_TOKEN:
+        raise RuntimeError("No authorized session and DEVI_TELEGRAM_BOT_TOKEN is missing.")
     bot_client = TelegramClient(StringSession(), API_ID, API_HASH)
     await bot_client.start(bot_token=BOT_TOKEN)
     return bot_client, "bot"
 
+
 async def get_vault_client(preferred_type: str = "user") -> Tuple[TelegramClient, str]:
-    """Default vault client resolver."""
-    return await get_vault_client_for_target()
+    """Default vault client resolver; honors preferred_type='bot' explicitly."""
+    if preferred_type == "bot":
+        if not API_ID or not API_HASH or not BOT_TOKEN:
+            raise RuntimeError("API_ID/API_HASH/BOT_TOKEN required for bot vault client.")
+        bot_client = TelegramClient(StringSession(), API_ID, API_HASH)
+        await bot_client.start(bot_token=BOT_TOKEN)
+        return bot_client, "bot"
+    return await get_vault_client_for_target(preferred_user_id=next(iter(MASTER_ADMIN_IDS)))
