@@ -5822,3 +5822,68 @@ This log permanently documents root causes, architectural patterns, historical b
   5. Resumed all 8 live units (`tg-forwarder`, `tg-kinddoc-bot`, `tg-sentinel`, `tg-warp-proxy`, `tg-udemy-enroller.timer`, `tg-game-radar.timer`, `tg-edu-radar.timer`, `tg-auto-update.timer`).
 * **Smoke Checks**: `healthz=200`, `status(unauth)=401`, `sw.js=200`, `index.html` gzip `240,485 B → 37,560 B` (`84.4%` smaller), first `edu_deals_radar` run indexed `25` official Microsoft Learn `course_cert` items, RAM `1.1Gi / 5.8Gi` (`4.7Gi` avail), Disk `11G / 45G` (`24%`).
 * **Note**: `docker` is not installed on VPS yet, so `deploy/asf/docker-compose.asf.yml` is staged ready-to-launch if Dr. Amit asks for Docker + ArchiSteamFarm ARM64 setup next.
+
+
+---
+
+## 📅 Log Entry: Saturday, 02 January 2027 | 12:35 AM
+
+### 72. GitHub Push (`645be74`) + Docker & ArchiSteamFarm ARM64 (`FreePackages V1.7.2.4`) Live Deployment
+* **GitHub Push**:
+  - Cleanly staged and pushed `645be74` to `Ammitrajput01/TG_KindSync_Pro` (`main`): `69 files changed, 4840 insertions(+), 1199 deletions(-)` — zero `.env`, `.key`, `.session`, `.sqlite`, `.zip`, or `kind_doctor_browser_profile/` leaked.
+* **Oracle VPS Docker & ArchiSteamFarm ARM64**:
+  - Installed `docker.io 29.1.3` + `docker-compose-v2 2.40.3` + `unzip` on ARM64 VPS (RAM `1.0Gi / 5.8Gi`, Disk `11G / 45G`).
+  - Configured `deploy/asf/config/ASF.json` (random `ASF_IPC_PASSWORD` & `ASF_CRYPTKEY` saved strictly in `.env` with `0600`) + `deploy/asf/config/IPC.config` (`http://+:1242` inside container, host port strictly `127.0.0.1:1242:1242`).
+  - Installed Citrinate **`FreePackages V1.7.2.4`** (`FreePackages.dll`) — verified loaded cleanly in `ArchiSteamFarm V7.0.1.10 (linux-arm64)`.
+  - Container `kinddoc-asf`: **`MEM=60.74MiB / 256MiB`, `CPU=0.14%`**.
+  - Python bridge `devi.operator.steam_enroller.get_asf_ipc_status()`: **`{'online': True, 'version': '7.0.1.10', 'memory_mb': 3.1, 'build_variant': 'linux-arm64'}`**.
+* **Audit Note**: Old pre-upgrade `tg-udemy-enroller.service` had failed at `15:14:42 UTC` (`exit-code 1`); next run with upgraded code fires automatically at `19:07:50 UTC` (~2 min).
+* **Pending User Action (Never Auto-Entered)**: Link Steam account into `deploy/asf/config/<BotName>.json` with Steam Guard 2FA + `"EnableFreePackages": true` (and optional GOG cookie for `gog.com/giveaway/claim`).
+
+
+---
+
+## 📅 Log Entry: Saturday, 02 January 2027 | 12:44 AM
+
+### 73. Live Steam JWT Auto-Refresh (`login.steampowered.com/jwt/refresh`), Fresh Epic Auth & Games Hub v2.0 Topic Cleanup
+* **Live Telegram Games & Enrollers Hub (`-1005639210240`) Cleanup**:
+  - Renamed stale `6h` topics: `#3` `📊 4h & Daily Hub Summary (v2.0)` (pinned msg `#65`), `#5` `🚂 Steam (ASF PICS + Auto-Enroller)`, `#7` `🆓 GOG, Itch, IndieGala & PC Keys`, `#8` `🎓 Udemy 4h Auto-Enroller`.
+  - Created 3 new dedicated topics: `#62` `🩺 Medical CME & Free Certs (MS Learn / WHO)`, `#63` `📚 Free Medical & Tech Books (NCBI / Packt)`, `#64` `🛡️ Enroller Health & Account Watchdog`.
+  - Wired `devi/operator/edu_deals_radar.py` `_send_hub_topic_digest()` to route new items directly to `#62`, `#63`, `#7`, and `#8`.
+* **Fresh Encrypted Sessions Extracted from Server Firefox (Browser Stopped → 0 MB Idle RAM)**:
+  - **Epic Games**: `Amit Raj-Put` (`13` cookies, `live_auth=True`, Fernet `gAAAAA...` encrypted).
+  - **Steam**: Extracted **`steamRefresh_steam`** JWT (valid until **`2027-07-29`** — **7 months!**) into `steam_refresh_auth` (`ENCRYPTED gAAAAA...`), verified live **`login.steampowered.com/jwt/refresh`** exchange returning `steamLoginSecure` + `sessionid` (**`175` owned apps, `154` owned packages**!).
+  - Updated `devi/operator/steam_enroller.py` (`refresh_steam_access_token`) to use `login.steampowered.com/jwt/refresh` and wired automatic fallback refresh in `devi/operator/game_radar.py`.
+* **Local Verification**: `pytest tests/test_game_radar.py tests/test_phase1_2_upgrades.py` (`22 passed in 3.59s`), `ruff check --select F821` (`All checks passed!`).
+
+
+---
+
+## 📅 Log Entry: Saturday, 02 January 2027 | 01:08 AM
+
+### 74. Unified Telegram Session Watchdog (`#64` + Admin DMs), GOG & IndieGala Fernet Auto-Claimers
+* **Implemented Changes**:
+  1. **`devi/operator/session_watchdog.py` (NEW)**: Centralized `session_health_alerts` SQLite tracker covering `udemy`, `steam`, `epic`, `gog`, and `indiegala`. Fires immediate Telegram alert on `active -> expired`, suppresses duplicate alerts for `12h` cooldown while expired, sends immediate `SESSION RESTORED` on `expired -> active`, keeps `not_linked` silent, ignores `transient` blips (zero false logout alerts), and does not burn cooldown if Telegram delivery fails. Routes to `games_hub_health` (`-1005639210240`, topic `#64`) + Admin DMs (`1553619403`, `759038032`) with `.env` bot-token fallback.
+  2. **`devi/operator/edu_deals_radar.py`**: Added `indiegala_auth_config` & `edu_claimed_history` tables, `save_indiegala_credentials`, `check_gog_session_live` (`embed.gog.com/userData.json`), `check_indiegala_session_live` (`indiegala.com/library` `allow_redirects=False`), upgraded `attempt_gog_giveaway_claim` (`409` → `already_claimed`, `404` → `no_active_giveaway`, `401/403` → `expired` alert), and added `attempt_indiegala_freebies_claim` (official CSRF-authenticated AJAX POST `/developers/ajax/add-to-library/{uuid}/{slug}/freebies`; strictly skips any page containing CAPTCHA/Turnstile/hCaptcha/reCAPTCHA — zero bypass!). Wired Telegram claim alerts to `games_hub_other` (`#7`) and reused `get_telegram_bot_token()` in `_send_hub_topic_digest`.
+  3. **`devi/operator/game_radar.py`**: Distinguished `not_linked` vs `transient` vs `expired` in `check_epic_session_live()` and wired `report_session_state` for `steam` (strictly after `jwt/refresh` fallback attempt) and `epic`.
+  4. **`devi/operator/udemy_enroller.py`**: Wired `report_session_state("udemy", ...)` on expired, mid-run auth break, and active recovery (replaces unthrottled raw expiry alert with `#64` + Admin DM cooldown-deduped watchdog).
+  5. **`tests/test_session_watchdog_and_stores.py` (NEW)**: Comprehensive offline unit tests for watchdog state machine, cooldown, delivery-failure preservation, GOG claim/expiry, and IndieGala CSRF AJAX claim/dedup/CAPTCHA-skip/logout.
+* **Affected Files**: `devi/operator/session_watchdog.py`, `devi/operator/edu_deals_radar.py`, `devi/operator/game_radar.py`, `devi/operator/udemy_enroller.py`, `tests/test_session_watchdog_and_stores.py`, `PROJECT_HISTORY_LOG.md`.
+* **Live Fix (`Logout` Marker)**: Live VPS check revealed IndieGala `/library` renders `<a href="/logout">Logout</a>` (no space); updated `check_indiegala_session_live` to match `/logout` | `logout` | `log out` | `sign out`. Also fixed `_CAPTCHA_RE` (`h-?captcha`) and `session_watchdog` `prev_alert_at <= 0.0` edge case.
+
+
+---
+
+## 📅 Log Entry: Saturday, 02 January 2027 | 01:18 AM
+
+### 75. GitHub Actions CI Fix (`free_ai_hub` Import Guard) + Zero-Truncation Full Executive Summary Reports Across All 3 Radars
+* **Root Cause of GitHub Actions Master Test Failure (`53184826825`)**:
+  - `ruff check --select F821` and `tests/run_all_tests.py` (`17/17`) passed on `645be74`.
+  - `pytest` failed during collection on Ubuntu CI with `ModuleNotFoundError: No module named 'free_ai_hub'` because `tests/test_fast_transfer_reconnect.py` had a top-level import from local-only `.agents/free_ai_hub/` (gitignored, not in GitHub repo).
+  - **Fix**: Moved `free_ai_hub.client` import inside `test_free_ai_hub_health_check_handles_none_text` using `pytest.importorskip("free_ai_hub.client")` so `fast_transfer` tests always run in CI and the optional local-hub test skips gracefully on GitHub runners.
+* **Zero-Truncation Full Executive Summary Reports**:
+  - Added `send_telegram_html_chunks()` (newline-safe `<=3850`-char chunking, `(Part i/n)` labels, HTTP `429 retry_after` retry) and `format_watchdog_status_lines()` in `devi/operator/session_watchdog.py`.
+  - Upgraded `devi/operator/game_radar.py` (`_send_game_radar_run_report` + `get_game_radar_stats` removing `LIMIT 8` truncation): shows all 5/5 watchdog accounts, ASF IPC live status, duration, per-source breakdown, Steam/Epic/captcha counts, ALL active Epic drops, ALL games claimed this run & today (IST), ALL new promo titles, and routes Steam auto-claim bursts to `games_hub_steam` (`#5`).
+  - Upgraded `devi/operator/udemy_enroller.py`: full 5/5 watchdog statuses, raw vs dedup source counts, lifetime totals including expired, ALL newly enrolled courses via chunked delivery (no `[:15]` truncation).
+  - Upgraded `devi/operator/edu_deals_radar.py`: added full 4h `_send_edu_radar_run_report` to `games_hub_summary` (`#3`) + Admin DMs (GOG status, IndieGala available/processed/claimed/owned/captcha-skip/errors, full clickable claimed list, categories, sources, top high-ROI items, 5/5 watchdog statuses) and removed `[:10]` truncation from `_send_hub_topic_digest` and `_send_store_claim_alert`.
+* **Affected Files**: `tests/test_fast_transfer_reconnect.py`, `devi/operator/session_watchdog.py`, `devi/operator/game_radar.py`, `devi/operator/udemy_enroller.py`, `devi/operator/edu_deals_radar.py`, `tests/test_session_watchdog_and_stores.py`, `PROJECT_HISTORY_LOG.md`.

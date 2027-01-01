@@ -107,7 +107,7 @@ def test_edu_deals_radar_scoring_and_dedup(tmp_path, monkeypatch):
     monkeypatch.setattr("devi.operator.edu_deals_radar.fetch_mslearn_catalog_highlights", lambda s: [])
     monkeypatch.setattr("devi.operator.edu_deals_radar.fetch_ncbi_bookshelf_rss", lambda s: [])
     monkeypatch.setattr("devi.operator.edu_deals_radar._fetch_reddit_json", lambda *a, **k: [])
-    r = run_edu_deals_radar_sync(db_path=dbp)
+    r = run_edu_deals_radar_sync(db_path=dbp, notify_telegram=False)
     assert r["ok"] is True
 
 

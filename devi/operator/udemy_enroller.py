@@ -906,18 +906,28 @@ def run_udemy_auto_enroll_sync(
         is_transient = str(user_info).startswith("transient:")
         if not is_transient:
             _update_udemy_status("expired", summary=user_info, db_path=db_path)
-            if notify_telegram:
-                _send_telegram_admin_alert(
-                    "⚠️ <b>Udemy Auto-Enroller: Login / Cookie Expired!</b>\n"
-                    f"Reason: <code>{html.escape(user_info)}</code>\n\n"
-                    "Refresh karne ke liye DM me bhejein:\n"
-                    "<code>/udemy_cookie access_token=...; client_id=...</code>"
+            try:
+                from devi.operator.session_watchdog import report_session_state
+                report_session_state(
+                    "udemy",
+                    "expired",
+                    account_name=creds.get("account_name", ""),
+                    reason=user_info,
+                    db_path=db_path,
+                    notify_telegram=notify_telegram,
                 )
+            except Exception as exc:
+                logger.debug(f"Session watchdog note (udemy expired): {exc}")
         else:
             logger.warning(f"Udemy transient session check issue (keeping status intact): {user_info}")
         return {"ok": False, "error": user_info, "transient": is_transient, "enrolled": 0, "owned": 0, "expired": 0, "failed": 0, "scanned": 0}
 
     _update_udemy_status("active", account_name=user_info, db_path=db_path)
+    try:
+        from devi.operator.session_watchdog import report_session_state
+        report_session_state("udemy", "active", account_name=user_info, db_path=db_path, notify_telegram=notify_telegram)
+    except Exception:
+        pass
     run_started_t = time.monotonic()
     known_ids = _get_known_course_ids(db_path)
     known_slugs = _get_known_slugs(db_path)
@@ -1101,40 +1111,89 @@ def run_udemy_auto_enroll_sync(
     )
     if auth_broken:
         _update_udemy_status("expired", summary=f"Auth expired mid-run ({summary})", db_path=db_path)
+        try:
+            from devi.operator.session_watchdog import report_session_state
+            report_session_state(
+                "udemy",
+                "expired",
+                account_name=user_info,
+                reason=f"Auth expired mid-run ({summary})",
+                db_path=db_path,
+                notify_telegram=notify_telegram,
+            )
+        except Exception:
+            pass
     else:
         _update_udemy_status("active", summary=summary, account_name=user_info, db_path=db_path)
     prune_info = prune_udemy_dump(db_path=db_path)
 
     if notify_telegram:
+        from devi.operator.session_watchdog import (
+            format_watchdog_status_lines,
+            get_telegram_bot_token,
+            send_telegram_html_chunks,
+        )
         elapsed_s = int(time.monotonic() - run_started_t)
         dur_str = f"{elapsed_s // 60}m {elapsed_s % 60}s" if elapsed_s >= 60 else f"{elapsed_s}s"
-        sample_list = "\n".join(f"• {html.escape(t[:65])}" for t in enrolled_titles[:15])
-        extra = f"\n<i>...and {len(enrolled_titles) - 15} more</i>" if len(enrolled_titles) > 15 else ""
+        sample_list = "\n".join(f"  {idx}. ✅ {html.escape(t)}" for idx, t in enumerate(enrolled_titles, 1))
         src_counts: dict[str, int] = {}
         for c in dedup_cands:
             src_counts[c.source] = src_counts.get(c.source, 0) + 1
-        src_summary = ", ".join(f"{k}:{v}" for k, v in sorted(src_counts.items())) or "None"
+        raw_src_summary = ", ".join(f"{html.escape(k)}:{v}" for k, v in sorted(raw_src_counts.items())) or "None"
+        src_summary = ", ".join(f"{html.escape(k)}:{v}" for k, v in sorted(src_counts.items())) or "None"
         life = get_udemy_stats(db_path=db_path)
         from datetime import datetime, timedelta, timezone
-        ist_next = (datetime.now(timezone.utc) + timedelta(hours=9, minutes=30)).strftime("%d-%b %I:%M %p IST")
-        cb_note = " ⚠️ (Paused early by 429 Circuit Breaker)" if consecutive_throttles >= MAX_CONSECUTIVE_THROTTLES else ""
+        ist = timezone(timedelta(hours=5, minutes=30))
+        now_ist = datetime.now(ist)
+        ist_next = (now_ist + timedelta(hours=4)).strftime("%A, %d %b | %I:%M %p IST")
+        cb_note = " ⚠️ <i>(Paused early by 429 Circuit Breaker — account protected!)</i>" if consecutive_throttles >= MAX_CONSECUTIVE_THROTTLES else ""
+        wd_lines = "\n".join(format_watchdog_status_lines(db_path=db_path))
         msg = (
-            f"🎓 <b>Udemy 4h Auto-Enroller Deep Report</b>\n"
-            f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
-            f"👤 <b>Account:</b> <code>{html.escape(user_info)}</code> | ⏱️ <b>Duration:</b> <code>{dur_str}</code>\n"
-            f"✅ <b>New Enrolled (This Run):</b> <code>{len(enrolled_titles)}</code>{cb_note}\n"
-            f"♻️ <b>Already Owned:</b> <code>{owned_cnt}</code> | ⏳ <b>Expired/Paid:</b> <code>{expired_cnt}</code>\n"
-            f"⚠️ <b>Failed:</b> <code>{failed_cnt}</code> | 🔍 <b>Scanned:</b> <code>{len(dedup_cands)}</code>\n"
-            f"📊 <b>Lifetime Totals:</b> ✅ <code>{life['total_enrolled']}</code> enrolled | ♻️ <code>{life['total_owned']}</code> owned | 📦 <code>{life['total_tracked']}</code> tracked\n"
-            f"🌐 <b>Sources Scanned:</b> <code>{html.escape(src_summary)}</code>\n"
-            f"🧹 <b>Auto-Clean:</b> <code>{prune_info['pruned_rows']} old rows | log_rot={prune_info['log_rotated']}</code>\n"
-            f"⏰ <b>Next Auto-Run:</b> <code>{ist_next} (Every 4h)</code>\n"
+            f"🎓 <b>UDEMY 4H AUTO-ENROLLER — FULL EXECUTIVE REPORT</b>\n"
+            f"📅 <code>{now_ist.strftime('%A, %d %B %Y | %I:%M %p IST')}</code> | ⏱️ <code>{dur_str}</code>\n"
+            f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"🔐 <b>All Linked Accounts Watchdog (5/5)</b>\n"
+            f"{wd_lines}\n\n"
+            f"📊 <b>This Run Full Telemetry</b>\n"
+            f"  • <b>Account</b>      : <code>{html.escape(user_info)}</code>\n"
+            f"  • <b>New Enrolled</b> : ✅ <code>{len(enrolled_titles)}</code>{cb_note}\n"
+            f"  • <b>Already Owned</b>: ♻️ <code>{owned_cnt}</code> | <b>Expired/Paid</b>: ⏳ <code>{expired_cnt}</code>\n"
+            f"  • <b>Failed</b>       : ⚠️ <code>{failed_cnt}</code> | <b>Unique Scanned</b>: 🔍 <code>{len(dedup_cands)}</code> (Raw: <code>{len(all_cands)}</code>)\n"
+            f"  • <b>Raw Sources</b>  : <code>{raw_src_summary}</code>\n"
+            f"  • <b>After Dedup</b>  : <code>{src_summary}</code>\n\n"
+            f"🏆 <b>Lifetime Totals</b>\n"
+            f"  • ✅ Enrolled: <code>{life['total_enrolled']}</code> | ♻️ Owned: <code>{life['total_owned']}</code> | ⏳ Expired: <code>{life.get('total_expired', 0)}</code> | 📦 Tracked: <code>{life['total_tracked']}</code>\n"
+            f"  • 🧹 Auto-Clean: <code>{prune_info['pruned_rows']} old rows | log_rot={prune_info['log_rotated']}</code>\n"
         )
         if sample_list:
-            msg += f"\n📚 <b>Newly Added:</b>\n{sample_list}{extra}\n"
+            msg += f"\n📚 <b>ALL Newly Enrolled Courses ({len(enrolled_titles)})</b>\n{sample_list}\n"
+        else:
+            msg += "\n📚 <b>Newly Enrolled Courses</b>: <i>0 new free coupons available this cycle (already caught up!)</i>\n"
         if auth_broken:
-            msg += "\n⚠️ <b>Session expired mid-run!</b> Send <code>/udemy_cookie ...</code> to refresh."
-        _send_telegram_admin_alert(msg)
+            msg += "\n⚠️ <b>Session expired mid-run!</b> Send <code>/udemy_cookie ...</code> to refresh.\n"
+        msg += (
+            f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"⏭️ <b>Next Auto-Run</b>: <code>{ist_next} (Every 4h)</code> · <i>Kind Doctor Mission Control</i>"
+        )
+        tok = get_telegram_bot_token()
+        if tok:
+            targets: list[tuple[int, int | None]] = []
+            try:
+                fallback_hq = int(os.getenv("ADMIN_HUB_CHAT_ID", "-1003942399840") or -1003942399840)
+                t_cid, t_id = _resolve_udemy_target(tok, fallback_hq, db_path=db_path)
+                if t_cid and t_id:
+                    targets.append((int(t_cid), int(t_id)))
+            except Exception:
+                pass
+            targets.extend((int(a), None) for a in ADMIN_IDS)
+            send_telegram_html_chunks(
+                targets,
+                msg,
+                token=tok,
+                header_prefix="🎓 <b>UDEMY 4H REPORT</b>",
+            )
+        else:
+            _send_telegram_admin_alert(msg)
 
     return {
         "ok": not auth_broken,

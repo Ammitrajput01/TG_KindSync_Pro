@@ -13,7 +13,6 @@ if str(AGENTS_DIR) not in sys.path:
     sys.path.insert(0, str(AGENTS_DIR))
 
 import fast_transfer
-from free_ai_hub.client import FreeAIClient, FreeAIResponse
 
 
 class _DummySender:
@@ -89,10 +88,11 @@ async def test_upload_sender_reconnects_on_value_error(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_free_ai_hub_health_check_handles_none_text(monkeypatch):
-    client = FreeAIClient()
+    mod = pytest.importorskip("free_ai_hub.client")
+    client = mod.FreeAIClient()
 
     async def _fake_query(**kwargs):
-        return FreeAIResponse(
+        return mod.FreeAIResponse(
             provider=kwargs["provider"],
             model=kwargs["model"],
             text=None,

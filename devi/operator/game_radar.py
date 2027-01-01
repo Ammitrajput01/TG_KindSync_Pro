@@ -220,11 +220,12 @@ def check_epic_session_live(sess, db_path=DEFAULT_DB_PATH) -> dict[str, Any]:
     """Verifies whether saved Epic Games cookies are still authenticated on store.epicgames.com."""
     creds = load_epic_credentials(db_path)
     if not creds.get("cookies"):
-        return {"logged_in": False, "account_name": ""}
+        return {"logged_in": False, "not_linked": True, "account_name": ""}
     proxy_candidates: list[dict[str, str] | None] = [None]
     warp_proxy = os.getenv("WARP_SOCKS_PROXY", "socks5h://127.0.0.1:40000").strip()
     if warp_proxy:
         proxy_candidates.append({"https": warp_proxy, "http": warp_proxy})
+    saw_http = False
     for px in proxy_candidates:
         try:
             kw: dict[str, Any] = {
@@ -235,6 +236,7 @@ def check_epic_session_live(sess, db_path=DEFAULT_DB_PATH) -> dict[str, Any]:
             if px:
                 kw["proxies"] = px
             r = sess.get("https://store.epicgames.com/proxy/api/account?locale=en-US", **kw)
+            saw_http = True
             if r.status_code == 200 and r.text.strip().startswith("{"):
                 data = r.json()
                 disp = data.get("displayName") or creds.get("account_name") or ""
@@ -243,7 +245,7 @@ def check_epic_session_live(sess, db_path=DEFAULT_DB_PATH) -> dict[str, Any]:
                     return {"logged_in": True, "account_name": disp, "account_id": aid}
         except Exception as exc:
             logger.debug(f"Epic session check note: {exc}")
-    return {"logged_in": False, "account_name": creds.get("account_name", "")}
+    return {"logged_in": False, "transient": not saw_http, "account_name": creds.get("account_name", "")}
 
 
 def get_game_radar_stats(db_path=DEFAULT_DB_PATH) -> dict[str, Any]:
@@ -264,7 +266,14 @@ def get_game_radar_stats(db_path=DEFAULT_DB_PATH) -> dict[str, Any]:
         )
         recent_claimed = [
             r[0] for r in conn.execute(
-                "SELECT title FROM game_claimed_history WHERE claimed_at >= ? ORDER BY claimed_at DESC LIMIT 8",
+                "SELECT title FROM game_claimed_history WHERE claimed_at >= ? ORDER BY claimed_at DESC",
+                (today_utc_start,),
+            ).fetchall()
+        ]
+        recent_claimed_detail = [
+            {"title": str(r[0] or ""), "store": str(r[1] or ""), "platform": str(r[2] or ""), "claimed_at": str(r[3] or "")}
+            for r in conn.execute(
+                "SELECT title, store, platform, claimed_at FROM game_claimed_history WHERE claimed_at >= ? ORDER BY claimed_at DESC",
                 (today_utc_start,),
             ).fetchall()
         ]
@@ -286,6 +295,7 @@ def get_game_radar_stats(db_path=DEFAULT_DB_PATH) -> dict[str, Any]:
         "total_claimed": total_claimed,
         "today_claimed": today_claimed,
         "recent_claimed": recent_claimed,
+        "recent_claimed_detail": recent_claimed_detail,
         "stores": stores,
         "total_runs": total_runs,
         "steam_account": steam_c.get("account_name", ""),
@@ -1156,11 +1166,18 @@ def _send_game_radar_run_report(
     epic_status: dict[str, Any],
     steam_logged_in: bool,
     db_path=DEFAULT_DB_PATH,
+    *,
+    epic_claimed: list[str] | None = None,
+    epic_captcha: int = 0,
+    duration_sec: int = 0,
+    source_counts: dict[str, int] | None = None,
 ) -> None:
-    """Sends a clean, structured 6h & Daily Games Summary to Kind Doctor HQ + Admin DMs."""
+    """Sends a full, zero-truncation executive 4h & Daily Games Summary to Hub #3 + Admin DMs."""
     token = _get_bot_token()
     if not token:
         return
+    from devi.operator.session_watchdog import format_watchdog_status_lines, send_telegram_html_chunks
+
     hq_id = int(os.getenv("ADMIN_HUB_CHAT_ID", "-1003942399840") or -1003942399840)
     ist = timezone(timedelta(hours=5, minutes=30))
     now_ist = datetime.now(ist)
@@ -1170,11 +1187,37 @@ def _send_game_radar_run_report(
     steam_acc = stats.get("steam_account") or "Not linked"
     epic_acc = epic_status.get("account_name") or stats.get("epic_account") or "Not linked"
     epic_ok = bool(epic_status.get("logged_in"))
+    dur_str = f"{duration_sec // 60}m {duration_sec % 60}s" if duration_sec >= 60 else f"{duration_sec}s"
+    epic_c_list = epic_claimed or []
 
-    epic_active = [it for it in discovered_items if it.giveaway_key.startswith("epic:")][:5]
+    asf_line = "  • <b>ASF IPC</b>: <code>unavailable</code>"
+    try:
+        from devi.operator.steam_enroller import get_asf_ipc_status
+        asf = get_asf_ipc_status()
+        if asf.get("online"):
+            asf_line = f"  • <b>ASF IPC</b>: 🟢 <code>v{html.escape(str(asf.get('version', '')))} ({asf.get('memory_mb', 0)} MB · {html.escape(str(asf.get('build_variant', '')))})</code>"
+        else:
+            asf_line = "  • <b>ASF IPC</b>: ⚪ <code>offline</code>"
+    except Exception:
+        pass
+
+    watchdog_lines = "\n".join(format_watchdog_status_lines(db_path=db_path))
+
+    # Full breakdown of sources scanned in this run
+    if source_counts:
+        src_line = " · ".join(f"{html.escape(k)}: <code>{v}</code>" for k, v in sorted(source_counts.items()))
+    else:
+        counts_map: dict[str, int] = {}
+        for it in discovered_items:
+            p = (it.store or "Other").strip()
+            counts_map[p] = counts_map.get(p, 0) + 1
+        src_line = " · ".join(f"{html.escape(k)}: <code>{v}</code>" for k, v in sorted(counts_map.items())) or "None"
+
+    # ALL active Epic paid-to-free drops (no [:5] cap!)
+    epic_active = [it for it in discovered_items if it.giveaway_key.startswith("epic:")]
     epic_lines = (
         "\n".join(
-            f"  • <a href=\"{html.escape(it.claim_url)}\"><b>{html.escape(it.title[:48])}</b></a> "
+            f"  • <a href=\"{html.escape(it.claim_url)}\"><b>{html.escape(it.title)}</b></a> "
             f"(<code>{html.escape(it.worth)}</code> · Ends <code>{html.escape(it.end_date)}</code>)"
             for it in epic_active
         )
@@ -1182,59 +1225,80 @@ def _send_game_radar_run_report(
         else "  • <i>No active paid-to-free Epic drops right now</i>"
     )
 
-    claimed_today = stats.get("recent_claimed") or []
-    claimed_block = (
-        "\n".join(f"  • ✅ <b>{html.escape(t[:55])}</b>" for t in claimed_today[:5])
-        if claimed_today
-        else "  • <i>No new auto-claims today — 24×7 Steam &amp; Epic watch active!</i>"
+    # Full list of newly claimed games this run
+    run_claimed_lines = (
+        "\n".join(f"  • ✅ <b>{html.escape(t)}</b>" for t in steam_claimed)
+        if steam_claimed
+        else "  • <i>0 new auto-claims in this cycle (all live promos checked)</i>"
     )
 
+    # Full list of ALL games auto-claimed today (IST)
+    claimed_today_detail = stats.get("recent_claimed_detail") or []
+    claimed_block = (
+        "\n".join(
+            f"  • ✅ <b>{html.escape(row['title'])}</b> [<code>{html.escape(row['store'] or 'Store')}</code>]"
+            for row in claimed_today_detail
+        )
+        if claimed_today_detail
+        else "  • <i>No auto-claims yet today — 24×7 Steam, Epic, GOG &amp; IndieGala watch active!</i>"
+    )
+
+    # Full list of new promo discoveries in this run (if reasonable count <= 40 show all; else group clearly)
+    new_promo = [it for it in new_items if not it.giveaway_key.startswith("ftg:")]
+    new_block_lines: list[str] = []
+    if new_promo:
+        new_block_lines.append(f"\n🆕 <b>New Freebies Discovered This Run ({len(new_promo)})</b>")
+        for it in new_promo:
+            if it.claim_url.startswith(("http://", "https://")):
+                new_block_lines.append(
+                    f"  • <a href=\"{html.escape(it.claim_url)}\">{html.escape(it.title)}</a> "
+                    f"[<code>{html.escape(it.store)}</code> · <code>{html.escape(it.platform)}</code>]"
+                )
+            else:
+                new_block_lines.append(f"  • {html.escape(it.title)} [<code>{html.escape(it.store)}</code>]")
+    new_block = "\n".join(new_block_lines)
+
     text = (
-        f"🎮 <b>FREE GAMES RADAR — 4H &amp; DAILY REPORT</b>\n"
-        f"📅 <code>{now_ist.strftime('%A, %d %B %Y | %I:%M %p IST')}</code>\n"
+        f"🎮 <b>FREE GAMES RADAR — FULL 4H &amp; DAILY REPORT</b>\n"
+        f"📅 <code>{now_ist.strftime('%A, %d %B %Y | %I:%M %p IST')}</code> | ⏱️ <code>{dur_str}</code>\n"
         f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
-        f"🔐 <b>Linked Accounts Status</b>\n"
-        f"  • <b>Steam</b> : {'🟢' if steam_logged_in else '🔴'} <code>{html.escape(steam_acc)}</code>\n"
-        f"  • <b>Epic</b>  : {'🟢' if epic_ok else '⚠️'} <code>{html.escape(epic_acc)}</code>\n\n"
-        f"📊 <b>This Run &amp; Today's Summary</b>\n"
-        f"  • <b>This Run</b>   : Scanned <code>{len(discovered_items)}</code> | New <code>{len(new_items)}</code> | Claimed <code>{len(steam_claimed)}</code>\n"
-        f"  • <b>Today (IST)</b>: <code>+{stats['today_discovered']}</code> new found | <code>✅ {stats['today_claimed']}</code> auto-enrolled\n"
-        f"  • <b>Lifetime</b>   : <code>📦 {stats['total_tracked']}</code> tracked | <code>🏆 {stats['total_claimed']}</code> enrolled | <code>🔄 {stats['total_runs']}</code> runs\n"
-        f"  • <b>By Store</b>   : Epic <code>{stores.get('Epic', 0)}</code> · Steam <code>{stores.get('Steam', 0)}</code> · Android <code>{stores.get('Android', 0)}</code> · Other <code>{stores.get('Other', 0)}</code>\n\n"
-        f"🎁 <b>Active Epic Freebies (1-Click Claim)</b>\n"
+        f"🔐 <b>All Linked Accounts Watchdog (5/5)</b>\n"
+        f"{watchdog_lines}\n"
+        f"{asf_line}\n\n"
+        f"📊 <b>This Run Full Telemetry</b>\n"
+        f"  • <b>Steam Live</b>   : {'🟢' if steam_logged_in else '🔴'} <code>{html.escape(steam_acc)}</code> | <b>Epic Live</b>: {'🟢' if epic_ok else '⚠️'} <code>{html.escape(epic_acc)}</code>\n"
+        f"  • <b>Scanned</b>      : <code>{len(discovered_items)}</code> | <b>New Found</b>: <code>{len(new_items)}</code>\n"
+        f"  • <b>Auto-Claimed</b> : Steam <code>{len(steam_claimed) - len(epic_c_list)}</code> · Epic <code>{len(epic_c_list)}</code> · Captcha-Gated <code>{epic_captcha}</code>\n"
+        f"  • <b>By Source</b>    : {src_line}\n\n"
+        f"📈 <b>Today (IST) &amp; Lifetime Totals</b>\n"
+        f"  • <b>Today (IST)</b>  : <code>+{stats['today_discovered']}</code> new found | <code>✅ {stats['today_claimed']}</code> auto-enrolled\n"
+        f"  • <b>Lifetime</b>     : <code>📦 {stats['total_tracked']}</code> tracked | <code>🏆 {stats['total_claimed']}</code> enrolled | <code>🔄 {stats['total_runs']}</code> runs\n"
+        f"  • <b>Lifetime Store</b>: Epic <code>{stores.get('Epic', 0)}</code> · Steam <code>{stores.get('Steam', 0)}</code> · Android <code>{stores.get('Android', 0)}</code> · Other <code>{stores.get('Other', 0)}</code>\n\n"
+        f"🎁 <b>Active Epic Paid-to-Free Drops ({len(epic_active)})</b>\n"
         f"{epic_lines}\n\n"
-        f"🏆 <b>Today's Auto-Enrolled Games</b>\n"
+        f"⚡ <b>Claimed In This Run ({len(steam_claimed)})</b>\n"
+        f"{run_claimed_lines}\n\n"
+        f"🏆 <b>All Auto-Enrolled Games Today ({len(claimed_today_detail)})</b>\n"
         f"{claimed_block}\n"
+        f"{new_block}\n"
         f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
-        f"⏭️ <b>Next 4h Scan</b>: <code>{next_ist.strftime('%I:%M %p IST')}</code> · <i>Kind Doctor Mission Control</i>"
+        f"⏭️ <b>Next 4h Scan</b>: <code>{next_ist.strftime('%A, %d %b | %I:%M %p IST')}</code> · <i>Kind Doctor Mission Control</i>"
     )
 
     hub_cid, hub_tid = _resolve_games_hub_target("games_hub_summary", db_path=db_path)
     tid = hub_tid or _resolve_game_hq_topic(token, hq_id, db_path=db_path)
     target_chat = hub_cid if hub_tid else hq_id
-    for cid, t_id in [(target_chat, tid)] + [(a, None) for a in ADMIN_IDS]:
-        try:
-            body: dict[str, Any] = {
-                "chat_id": int(cid),
-                "text": text[:4000],
-                "parse_mode": "HTML",
-                "disable_web_page_preview": True,
-            }
-            if t_id:
-                body["message_thread_id"] = int(t_id)
-            req = urllib.request.Request(
-                f"https://api.telegram.org/bot{token}/sendMessage",
-                data=json.dumps(body).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
-                method="POST",
-            )
-            with urllib.request.urlopen(req, timeout=12):
-                pass
-        except Exception:
-            pass
+    targets = [(target_chat, tid)] + [(a, None) for a in ADMIN_IDS]
+    send_telegram_html_chunks(
+        targets,
+        text,
+        token=token,
+        header_prefix="🎮 <b>FREE GAMES RADAR — FULL REPORT</b>",
+    )
 
 
 def run_game_radar_sync(notify_telegram: bool = True, db_path=DEFAULT_DB_PATH) -> dict[str, Any]:
+    run_started_t = time.monotonic()
     ensure_game_radar_tables(db_path)
     sess = _make_http_session()
     try:
@@ -1280,10 +1344,45 @@ def run_game_radar_sync(notify_telegram: bool = True, db_path=DEFAULT_DB_PATH) -
         title_to_item = {it.title: it for it in claim_candidates}
         steam_creds = load_steam_credentials(db_path)
         steam_logged_in = False
+        steam_transient = False
         if steam_creds.get("steamLoginSecure"):
-            steam_logged_in = fetch_steam_owned_ids(sess, steam_creds)[2] or bool(steam_creds.get("steamLoginSecure"))
-        steam_claimed = auto_claim_steam_items(sess, claim_candidates, db_path=db_path, max_claims=12, max_probes=30) if claim_candidates else []
+            steam_logged_in = fetch_steam_owned_ids(sess, steam_creds)[2]
+            if not steam_logged_in:
+                try:
+                    from devi.operator.steam_enroller import refresh_steam_access_token
+                    ok_ref, ref_msg = refresh_steam_access_token(sess, db_path=db_path)
+                    if ok_ref:
+                        steam_creds = load_steam_credentials(db_path)
+                        steam_logged_in = fetch_steam_owned_ids(sess, steam_creds)[2]
+                        logger.info(f"Auto-refreshed Steam web cookies via jwt/refresh (live_auth={steam_logged_in})")
+                    elif any(k in str(ref_msg).lower() for k in ("timeout", "connection", "network", "unreachable")):
+                        steam_transient = True
+                except Exception as exc:
+                    logger.debug(f"Steam jwt/refresh auto-rotation note: {exc}")
+                    steam_transient = True
+        steam_claimed = auto_claim_steam_items(sess, claim_candidates, db_path=db_path, max_claims=12, max_probes=30) if (claim_candidates and steam_logged_in) else []
         epic_status = check_epic_session_live(sess, db_path=db_path)
+        try:
+            from devi.operator.session_watchdog import report_session_state
+            if not steam_creds.get("steamLoginSecure"):
+                report_session_state("steam", "not_linked", db_path=db_path, notify_telegram=notify_telegram)
+            elif steam_logged_in:
+                report_session_state("steam", "active", account_name=steam_creds.get("account_name", ""), db_path=db_path, notify_telegram=notify_telegram)
+            elif steam_transient:
+                report_session_state("steam", "transient", db_path=db_path, notify_telegram=notify_telegram)
+            else:
+                report_session_state("steam", "expired", account_name=steam_creds.get("account_name", ""), reason="Steam session & jwt/refresh expired or rejected", db_path=db_path, notify_telegram=notify_telegram)
+
+            if epic_status.get("not_linked"):
+                report_session_state("epic", "not_linked", db_path=db_path, notify_telegram=notify_telegram)
+            elif epic_status.get("logged_in"):
+                report_session_state("epic", "active", account_name=epic_status.get("account_name", ""), db_path=db_path, notify_telegram=notify_telegram)
+            elif epic_status.get("transient"):
+                report_session_state("epic", "transient", db_path=db_path, notify_telegram=notify_telegram)
+            else:
+                report_session_state("epic", "expired", account_name=epic_status.get("account_name", ""), reason="Epic Games cookies expired or rejected", db_path=db_path, notify_telegram=notify_telegram)
+        except Exception as exc:
+            logger.debug(f"Session watchdog note (game_radar): {exc}")
         epic_candidates = [it for it in discovered if it.giveaway_key.startswith(("epic:", "epic_android:"))]
         epic_claimed, epic_captcha = auto_claim_epic_items(sess, epic_candidates, db_path=db_path)
         all_claimed = steam_claimed + epic_claimed
@@ -1348,24 +1447,21 @@ def run_game_radar_sync(notify_telegram: bool = True, db_path=DEFAULT_DB_PATH) -
     if notify_telegram and steam_claimed:
         token = _get_bot_token()
         if token:
+            from devi.operator.session_watchdog import send_telegram_html_chunks
             hq_id = int(os.getenv("ADMIN_HUB_CHAT_ID", "-1003942399840") or -1003942399840)
-            c_txt = "✅ <b>STEAM AUTO-CLAIMED TO LIBRARY!</b>\n" + "\n".join(f"• <b>{html.escape(t)}</b>" for t in steam_claimed[:15])
-            tid = _resolve_game_hq_topic(token, hq_id, db_path=db_path)
-            for cid, t_id in [(hq_id, tid)] + [(a, None) for a in ADMIN_IDS]:
-                try:
-                    body = {"chat_id": int(cid), "text": c_txt[:4000], "parse_mode": "HTML"}
-                    if t_id:
-                        body["message_thread_id"] = int(t_id)
-                    req = urllib.request.Request(
-                        f"https://api.telegram.org/bot{token}/sendMessage",
-                        data=json.dumps(body).encode("utf-8"),
-                        headers={"Content-Type": "application/json"},
-                        method="POST",
-                    )
-                    with urllib.request.urlopen(req, timeout=10):
-                        pass
-                except Exception:
-                    pass
+            c_txt = (
+                f"✅ <b>STEAM AUTO-CLAIMED TO LIBRARY ({len(steam_claimed)} Games)!</b>\n"
+                + "\n".join(f"• <b>{html.escape(t)}</b>" for t in steam_claimed)
+            )
+            st_cid, st_tid = _resolve_games_hub_target("games_hub_steam", db_path=db_path)
+            tid = st_tid or _resolve_game_hq_topic(token, hq_id, db_path=db_path)
+            target_cid = st_cid if st_tid else hq_id
+            send_telegram_html_chunks(
+                [(target_cid, tid)] + [(a, None) for a in ADMIN_IDS],
+                c_txt,
+                token=token,
+                header_prefix="✅ <b>STEAM AUTO-CLAIMED</b>",
+            )
 
     if notify_telegram:
         _send_game_radar_run_report(
@@ -1375,6 +1471,9 @@ def run_game_radar_sync(notify_telegram: bool = True, db_path=DEFAULT_DB_PATH) -
             epic_status=epic_status,
             steam_logged_in=steam_logged_in,
             db_path=db_path,
+            epic_claimed=epic_claimed,
+            epic_captcha=epic_captcha,
+            duration_sec=int(time.monotonic() - run_started_t),
         )
 
     return {

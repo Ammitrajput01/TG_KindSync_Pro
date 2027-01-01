@@ -26,7 +26,7 @@ from devi.operator.crypto_utils import decrypt_secret, encrypt_secret
 
 logger = logging.getLogger("DEVI.SteamEnroller")
 
-STEAM_AUTH_REFRESH_URL = "https://api.steampowered.com/IAuthenticationService/AccessTokenForRefreshToken/v1/"
+STEAM_AUTH_REFRESH_URL = "https://login.steampowered.com/jwt/refresh"
 STEAM_ISTORE_APPLIST_URL = "https://api.steampowered.com/IStoreService/GetAppList/v1/"
 GAMERPOWER_STEAM_RSS = "https://www.gamerpower.com/rss/steam"
 REDDIT_FGF_JSON = "https://www.reddit.com/r/FreeGameFindings/new.json?limit=40"
@@ -107,33 +107,34 @@ def load_steam_refresh_token(db_path=DEFAULT_DB_PATH) -> dict[str, str]:
 
 
 def refresh_steam_access_token(sess, db_path=DEFAULT_DB_PATH) -> tuple[bool, str]:
-    """Exchanges stored Steam refresh_token for a fresh access_token via IAuthenticationService."""
+    """Refreshes Steam store web cookies (steamLoginSecure + sessionid) via official login.steampowered.com/jwt/refresh."""
     auth = load_steam_refresh_token(db_path)
     if not auth.get("refresh_token") or not auth.get("steam_id"):
         return False, "No Steam refresh_token configured."
     try:
-        r = sess.post(
-            STEAM_AUTH_REFRESH_URL,
-            data={
-                "client_id": auth.get("client_id") or "0",
-                "refresh_token": auth["refresh_token"],
-                "steamid": auth["steam_id"],
-            },
+        ref_cookie = urllib.parse.quote(f"{auth['steam_id']}||{auth['refresh_token']}", safe="")
+        r = sess.get(
+            f"{STEAM_AUTH_REFRESH_URL}?redir=https%3A%2F%2Fstore.steampowered.com%2Faccount%2Flicenses%2F",
+            cookies={"steamRefresh_steam": ref_cookie},
+            allow_redirects=True,
             timeout=15,
         )
-        if r.status_code != 200:
-            return False, f"HTTP {r.status_code}"
-        new_at = ((r.json() or {}).get("response") or {}).get("access_token") or ""
-        if not new_at:
-            return False, "Empty access_token in Steam response."
-        at_enc = encrypt_secret(new_at)
-        with sqlite_session(db_path, timeout=20.0, immediate=True) as conn:
-            conn.execute(
-                "UPDATE steam_refresh_auth SET access_token_enc = ?, updated_at = ? WHERE id = 1",
-                (at_enc, time.time()),
-            )
-            conn.commit()
-        return True, new_at
+        txt = (r.text or "").lower()
+        jar = getattr(sess, "cookies", None) or {}
+        sec_new = jar.get("steamLoginSecure") or ""
+        sid_new = jar.get("sessionid") or ""
+        if r.status_code == 200 and sec_new and ("account_pulldown" in txt or "kind_doctor" in txt or "licenses" in str(r.url).lower()):
+            from devi.operator.game_radar import save_steam_credentials
+            save_steam_credentials("kind_doctor4u1", auth["steam_id"], sid_new, sec_new, db_path=db_path)
+            at_enc = encrypt_secret(sec_new)
+            with sqlite_session(db_path, timeout=20.0, immediate=True) as conn:
+                conn.execute(
+                    "UPDATE steam_refresh_auth SET access_token_enc = ?, updated_at = ? WHERE id = 1",
+                    (at_enc, time.time()),
+                )
+                conn.commit()
+            return True, sid_new
+        return False, f"HTTP {r.status_code} (login redirect)"
     except Exception as exc:
         return False, str(exc)
 
