@@ -1700,7 +1700,19 @@ class DashboardServer:
                     target_chat = available_chats[0]["chat_id"]
 
                 if not target_chat:
-                    return {"success": True, "available_chats": [], "topics": [], "summary": {}}
+                    return {
+                        "success": True,
+                        "available_chats": [],
+                        "topics": [],
+                        "summary": {
+                            "total_topics": 0,
+                            "pending_topics": 0,
+                            "total_files": 0,
+                            "remaining_files": 0,
+                            "total_gb": 0.0,
+                            "remaining_gb": 0.0,
+                        },
+                    }
 
                 # 2. Get topics for target_chat in STRICT NATURAL CHRONOLOGICAL SEQUENCE (topic_id ASC)
                 c.execute("""

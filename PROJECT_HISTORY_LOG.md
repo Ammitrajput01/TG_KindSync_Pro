@@ -5887,3 +5887,15 @@ This log permanently documents root causes, architectural patterns, historical b
   - Upgraded `devi/operator/udemy_enroller.py`: full 5/5 watchdog statuses, raw vs dedup source counts, lifetime totals including expired, ALL newly enrolled courses via chunked delivery (no `[:15]` truncation).
   - Upgraded `devi/operator/edu_deals_radar.py`: added full 4h `_send_edu_radar_run_report` to `games_hub_summary` (`#3`) + Admin DMs (GOG status, IndieGala available/processed/claimed/owned/captcha-skip/errors, full clickable claimed list, categories, sources, top high-ROI items, 5/5 watchdog statuses) and removed `[:10]` truncation from `_send_hub_topic_digest` and `_send_store_claim_alert`.
 * **Affected Files**: `tests/test_fast_transfer_reconnect.py`, `devi/operator/session_watchdog.py`, `devi/operator/game_radar.py`, `devi/operator/udemy_enroller.py`, `devi/operator/edu_deals_radar.py`, `tests/test_session_watchdog_and_stores.py`, `PROJECT_HISTORY_LOG.md`.
+
+
+---
+
+## 📅 Log Entry: Saturday, 02 January 2027 | 01:30 AM
+
+### 76. Final GitHub Actions CI Green Fixes (Zero-Secrets Clean Runner Compatibility)
+* **Additional 3 CI-Runner Failures Resolved (after `8f43a80` passed `ruff F821` + `17/17` Master Suites + `231` pytest tests)**:
+  1. `web_dashboard.py` (`_get_topics_breakdown`): Returned full zeroed `summary` schema (`total_topics`, `pending_topics`, `total_files`, `remaining_files`, `total_gb`, `remaining_gb`) instead of `{}` when `available_chats` is empty.
+  2. `tests/test_autoforward_hub.py`: Kept strict `API_ID > 0` / `len(API_HASH) > 0` checks when `.env` / `API_ID` is configured without forcing hardcoded secrets on public GitHub CI runners.
+  3. `tests/test_watchlist_and_welcome_and_obfuscation.py`: Skipped gracefully in clean CI runners lacking private local `high_risk_strike_watchlist` DB/JSON exports.
+* **Affected Files**: `web_dashboard.py`, `tests/test_autoforward_hub.py`, `tests/test_watchlist_and_welcome_and_obfuscation.py`, `PROJECT_HISTORY_LOG.md`.
